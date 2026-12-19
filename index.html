@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VC Index</title>
+<meta name="claude:search" content="An independent index of venture investors ranked by how often their portfolio companies die, against peers' deals of the same stage, year and country. Readers search any investor, compare firms in a benchmark-style column chart, a leaderboard and a funnel plot, open a case file per firm, and see what firms leave off their own websites. Laid out like an AI model leaderboard, in black, blue, orange and plum, with the open data graph and its API described at the end.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect width='18' height='18' rx='4'/%3E%3Cpath d='M4.5 14V9.5M9 14V4.5M13.5 14V7.5' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an independent benchmark lab, exact and sober, never a roast.
+   IDEA a model-benchmark leaderboard in the manner of artificialanalysis.ai, where the models are investors and the score is how often their startups die.
+   PICTURE the Mortality Index column chart, with a dashed peers' line at 1.0, directly under the finding and six key figures.
+   COLOUR white ground, black ink and pills; bars by investing region in blue, orange, magenta and ink; plum marks worse than chance.
+   TYPE Source Serif 4 for headings, Inter for everything else.
+   LAYOUT laptop: finding and lede left, six key figures right, controls and the full-width chart below; phone: finding, figures two-up, chart scrolls sideways. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f0f12);--panel:light-dark(#f3f3f4,#1b1b20);--line:light-dark(#e3e3e6,#2b2b32);--grid:light-dark(#ececef,#24242a);
+--ink:light-dark(#000000,#f4f4f6);--ink2:light-dark(#62626b,#a3a3ad);--inv:light-dark(#ffffff,#0f0f12);
+--na:light-dark(#2f6feb,#5e8ff5);--eu:light-dark(#e2620e,#e8701f);--ap:light-dark(#c2307e,#db4c93);--row:light-dark(#1c1c21,#d9d9de);
+--accent:light-dark(#8a2468,#e58ac6);--accent2:light-dark(#d7a3c4,#82406c);--wash:light-dark(rgba(138,36,104,.06),rgba(229,138,198,.09))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:84px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+a{color:inherit}button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.serif{font-family:"Source Serif 4",Georgia,serif;font-weight:400}
+.wrap{max-width:1400px;margin:0 auto;padding:0 20px}
+.hdr{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--line)}
+.hdr .wrap{display:flex;align-items:center;gap:14px;min-height:68px}
+.logo{display:inline-flex;align-items:center;gap:8px;background:var(--ink);color:var(--inv);border-radius:22px;padding:0 16px;min-height:40px;text-decoration:none;font-family:"Source Serif 4",Georgia,serif;font-size:18px;white-space:nowrap}
+.pills{display:flex;gap:2px;background:var(--panel);border-radius:22px;padding:4px;overflow-x:auto;scrollbar-width:none}
+.pills a{flex:none;padding:6px 11px;border-radius:18px;text-decoration:none;white-space:nowrap;font-weight:500;font-size:14px}
+.pills a:hover{background:var(--bg)}
+.find{position:relative;margin-left:auto;flex:0 1 250px}
+.find input[type=search]{width:100%;min-height:40px;font-size:16px;border:1px solid var(--line);border-radius:20px;background:var(--panel);padding:0 14px 0 38px}
+.find svg{position:absolute;left:13px;top:11px;pointer-events:none;color:var(--ink2)}
+.results{position:absolute;right:0;top:calc(100% + 6px);width:min(460px,calc(100vw - 32px));max-height:70vh;overflow:auto;margin:0;padding:6px;list-style:none;background:var(--bg);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 28px rgba(0,0,0,.14)}
+.results li{padding:8px 10px;border-radius:8px;cursor:pointer}
+.results li[aria-selected=true],.results li:hover{background:var(--panel)}
+.results b{font-weight:600}.results small{display:block;color:var(--ink2);font-size:13px}
+.results .grp{font-size:13px;color:var(--ink2);padding:8px 10px 2px;cursor:default;background:none!important}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,580px);gap:24px 56px;align-items:end;padding:32px 0 24px}
+h1{font-size:clamp(32px,3.5vw,48px);line-height:1.06;letter-spacing:-.02em;margin:0 0 14px;max-width:26ch;text-wrap:balance}
+.lede{font-size:17px;max-width:60ch;margin:0}
+.stamp{font-size:13px;color:var(--ink2);margin:12px 0 0}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0;border-top:1px solid var(--ink)}
+.kpis>div{padding:12px 14px 12px 0;border-bottom:1px solid var(--line)}
+.kpis dt,.ckpi dt{font-size:13px;color:var(--ink2)}
+.kpis dd,.ckpi dd{margin:2px 0 0;font-size:clamp(22px,2.2vw,28px);font-weight:600;letter-spacing:-.02em;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpis small,.ckpi small{display:block;font-size:13px;color:var(--ink2);margin-top:2px}
+.controls{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;padding:0 0 16px}
+.seg{display:inline-flex;background:var(--panel);border-radius:24px;padding:4px;gap:2px;flex-wrap:wrap}
+.seg button{border:0;background:none;border-radius:20px;padding:0 18px;min-height:40px;cursor:pointer;font-weight:500;color:var(--ink2)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--inv)}
+.opts{display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:13px;color:var(--ink2)}
+.toggle{display:inline-flex;border:1px solid var(--line);border-radius:8px;padding:2px;background:var(--panel)}
+.toggle button{border:0;background:none;padding:0 12px;min-height:36px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;color:var(--ink2)}
+.toggle button[aria-pressed=true]{background:var(--bg);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+select,input[type=search]{min-height:40px;font-size:16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 10px}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+.sq{width:16px;height:16px;flex:none;background:var(--ink)}
+.card-s{color:var(--ink2);font-size:13px;margin:6px 0 0;max-width:80ch}
+.chk{display:inline-block;width:11px;height:11px;vertical-align:-1px;margin-right:5px;background:repeating-conic-gradient(var(--ink2) 0 25%,transparent 0 50%) 0 0/5px 5px}
+.colchart{position:relative;display:grid;gap:6px;padding:26px 18px 4px 96px;align-items:end}
+.col{display:grid;grid-template-rows:var(--h,190px) 104px;border:0;background:none;padding:0;cursor:pointer;text-align:center}
+.plot{position:relative;display:flex;align-items:flex-end;justify-content:center;background:linear-gradient(var(--grid) 1px,transparent 1px) 0 0/100% 25%}
+.bar{position:relative;width:min(30px,86%);border-radius:4px 4px 0 0;background:var(--c);min-height:2px}
+.bar.small{background:repeating-conic-gradient(var(--c) 0 25%,color-mix(in srgb,var(--c) 30%,var(--bg)) 0 50%) 0 0/8px 8px}
+.v{position:absolute;left:50%;transform:translateX(-50%);top:6px;font-size:11.5px;font-weight:600;color:#fff;white-space:nowrap}
+.bar.lo .v,.bar.small .v{top:auto;bottom:calc(100% + 4px);color:var(--ink)}
+.lab{position:relative;overflow:visible}
+.lab span{position:absolute;top:8px;right:50%;transform-origin:100% 0;transform:rotate(-48deg);white-space:nowrap;font-size:12px;max-width:128px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.col:hover .bar,.col:focus-visible .bar{filter:brightness(1.12)}
+.ref{position:absolute;left:96px;right:18px;border-top:1.5px dashed var(--ink);pointer-events:none;z-index:2}
+.ref em{position:absolute;right:calc(100% + 6px);top:-9px;font:600 12px/1.4 Inter,sans-serif;font-style:normal;white-space:nowrap}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;padding:10px 18px 0;font-size:13px;color:var(--ink2)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.tip{position:fixed;z-index:50;pointer-events:none;background:var(--ink);color:var(--inv);padding:8px 10px;border-radius:8px;font-size:13px;line-height:1.4;max-width:270px;opacity:0}
+.tip b{display:block;font-size:15px}
+.sec{margin:0 0 72px}
+.sec-h{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.sec-h h2{display:flex;align-items:center;gap:12px;font-size:32px;margin:0;line-height:1.15}
+.point{font-size:16px;max-width:76ch;margin:8px 0 18px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;padding:12px 16px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel) 45%,var(--bg));border-radius:12px 12px 0 0}
+.tabs button{border:0;background:none;border-radius:8px;padding:0 12px;min-height:40px;cursor:pointer;font-weight:600;color:var(--ink2)}
+.tabs button[aria-pressed=true]{background:var(--panel);color:var(--ink)}
+.ch-top{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px 18px 6px}
+.ch-top h3,.blk h3{margin:0;font-size:22px;line-height:1.2}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;justify-content:flex-end}
+.iconbtn{display:inline-grid;place-items:center;width:44px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 18px}
+.chip{border:1px solid var(--line);border-radius:14px;padding:2px 10px;font-size:13px;background:var(--bg);cursor:pointer}
+.scroll{overflow-x:auto}
+.wide{min-width:880px}
+.fig{position:relative;min-height:440px;margin:0 18px 10px}.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fig text{font-size:12px;fill:var(--ink2);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{font-weight:600;font-size:13px;color:var(--ink2);text-align:left;padding:10px;border-bottom:1px solid var(--line);white-space:nowrap;background:var(--bg)}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th.n{text-align:right}
+tr.row{cursor:pointer}tr.row:hover td{background:var(--panel)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:7px;vertical-align:0}
+.sub{color:var(--ink2);font-size:13px}
+.nm{font-weight:600}
+.track{display:inline-block;width:84px;height:8px;background:var(--grid);border-radius:2px;overflow:hidden;vertical-align:middle;margin-right:8px}
+.track i{display:block;height:100%;background:var(--accent)}
+.also{padding:6px 18px 18px;border-top:1px solid var(--line)}.also h4{margin:14px 0 6px;font-size:15px}
+.also li{list-style:none;padding:8px 0;border-bottom:1px solid var(--line)}.also ul{margin:0;padding:0}
+.filters{display:flex;flex-wrap:wrap;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.more{margin:14px 18px 18px;min-height:44px;padding:0 18px;border:1px solid var(--line);border-radius:22px;background:var(--bg);cursor:pointer;font-weight:600}
+.linkbtn{border:0;background:none;padding:0;text-decoration:underline;text-underline-offset:2px;cursor:pointer;font-size:inherit;text-align:left}
+.fgrid{display:grid;grid-template-columns:minmax(0,2.3fr) minmax(0,1fr);gap:16px}
+.read{padding:18px 20px}
+.read h3{margin:0 0 6px;font-size:22px}
+.tally{list-style:none;margin:10px 0 16px;padding:0}
+.tally li{display:grid;grid-template-columns:14px 74px minmax(0,1fr);gap:10px;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--line)}
+.tally i{width:12px;height:12px;border-radius:50%;align-self:center}
+.tally b{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+.tally span{font-size:14px}.tally small{display:block;color:var(--ink2);font-size:13px}
+.blk{margin-top:16px}
+.blk-h{padding:16px 18px 6px}
+.stations{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:30px;margin-bottom:16px}
+.st{position:relative;border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.st:not(:last-child)::after{content:"";position:absolute;right:-23px;top:50%;width:12px;height:12px;border-top:2px solid var(--ink);border-right:2px solid var(--ink);transform:translateY(-50%) rotate(45deg)}
+.st h3{margin:0 0 4px;font-size:22px}
+.st p{margin:0;color:var(--ink2);font-size:13px}
+.st ul{list-style:none;margin:10px 0 0;padding:0}
+.st li{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+.st li b{flex:none;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.st ul.txt li{display:block}.st ul.txt span{display:block;color:var(--ink2);font-size:13px}.st ul.txt b{display:block;flex:initial;white-space:normal;text-align:left;font-weight:500}
+.st.hub{background:var(--ink);color:var(--inv);border-color:var(--ink)}
+.st.hub p{color:color-mix(in srgb,var(--inv) 70%,var(--ink))}.st.hub li{border-color:color-mix(in srgb,var(--inv) 22%,var(--ink))}
+.api{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:16px;margin-bottom:16px}
+.api .card{padding:16px 18px}
+.api h3{margin:0 0 4px;font-size:22px}
+code,pre{font:13px/1.5 ui-monospace,Menlo,monospace}pre{background:var(--panel);padding:14px;border-radius:8px;overflow-x:auto;margin:10px 0 0}
+.ids{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.ids span{border:1px solid var(--line);border-radius:14px;padding:2px 10px;font-size:13px;white-space:nowrap}
+.ids b{font-weight:600;font-variant-numeric:tabular-nums}
+tr.fam td{background:var(--panel);font-weight:600;font-size:13px}
+details summary{cursor:pointer;font-weight:600}
+.mgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 56px}
+.mgrid h3{font-size:21px;margin:22px 0 6px;line-height:1.2}
+.mgrid p{margin:0 0 8px;max-width:68ch}
+dialog{border:0;padding:0;border-radius:14px;width:min(1040px,94vw);max-height:90vh;background:var(--bg);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+.x{position:sticky;top:10px;float:right;margin:10px;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--bg);cursor:pointer;z-index:3}
+.case{padding:24px 26px 28px}.case>h3{font-size:34px;margin:0 0 4px;line-height:1.1}.case .big{max-width:78ch;font-size:15.5px}
+.case h4{margin:18px 0 6px;font-size:15px}
+.ckpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));margin:18px 0 6px;border-top:1px solid var(--ink)}
+.ckpi>div{padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}
+.ckpi dd{font-size:24px}
+.pics{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:28px;margin:8px 0 4px}
+.hist,.yrs{position:relative;display:flex;align-items:flex-end;gap:1px;height:72px;border-bottom:1px solid var(--ink2)}
+.hist i,.yrs i{flex:1;background:color-mix(in srgb,var(--ink2) 45%,var(--bg));min-height:1px}
+.yrs i{background:var(--ink)}
+.hist i.me{background:var(--accent)}
+.hist .one{position:absolute;top:-6px;bottom:0;border-left:1.5px dashed var(--ink)}
+.hist .one em{position:absolute;left:4px;top:-4px;font:600 12px/1 Inter,sans-serif;font-style:normal;white-space:nowrap}
+.axis{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink2);margin-top:4px}
+.cols2{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:24px}
+.status{padding:30px 18px;color:var(--ink2)}
+footer{border-top:1px solid var(--line);padding:24px 0 48px;color:var(--ink2);font-size:13px}
+.vs{display:grid;gap:18px;margin:22px 0 0;max-width:620px}
+.vs h4{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 12px;margin:0 0 8px;font-size:15px}
+.vs h4 span{font-weight:400;font-size:13px;color:var(--ink2)}
+.vs .linkbtn{font-size:15px;font-weight:600}
+.ur{display:grid;gap:6px}
+.ur-r{display:grid;grid-template-columns:10em minmax(0,1fr);align-items:start;gap:10px;font-size:13px;color:var(--ink2)}
+.units{display:flex;flex-wrap:wrap;gap:3px;align-items:center;padding-top:3px}
+.units i{width:10px;height:10px;border-radius:2px;flex:none;background:var(--grid)}
+.units i.f{background:var(--accent)}
+.units i.e{background:none;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.units b{margin-left:6px;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;line-height:10px}
+.cap{font-size:13px;color:var(--ink2);margin:12px 0 0;max-width:62ch}
+#method-body{margin-top:18px}.mblk{margin:0 0 32px}
+.mblk>h3{margin:0 0 4px}
+.gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0 0}
+.gallery figure{margin:0;border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.gallery figcaption{font-size:12px;color:var(--ink2)}
+.gallery b{display:block;font-size:15px;margin:6px 0 0}
+.gallery small{display:block;font-size:12px;color:var(--ink2)}
+.gallery q,.gallery .ev{display:block;margin:10px 0 0;font-size:14px;line-height:1.4}.gallery .ev{color:var(--ink2)}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 48px;margin:0}
+.facts div{display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:12px;padding:11px 0;border-top:1px solid var(--line);font-size:14px}
+.facts dt{font-weight:600}
+.facts dd{margin:0;color:var(--ink2)}
+.merge{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:0}
+.merge li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13px;padding:9px 0;border-top:1px solid var(--line)}
+.merge span{color:var(--ink2);line-height:1.45}
+.merge b{white-space:nowrap}
+@media(max-width:1100px){.top{grid-template-columns:1fr}.kpis{max-width:760px}.stations{grid-template-columns:repeat(2,minmax(0,1fr))}.st:nth-child(2)::after{display:none}}
+@media(max-width:900px){html{scroll-padding-top:128px}.hdr .wrap{flex-wrap:wrap;padding-block:10px}.pills{order:3;flex:1 1 100%}.find{flex:1 1 160px}.fgrid,.api,.mgrid,.cols2,.pics,.gallery,.facts{grid-template-columns:1fr}}
+@media(max-width:600px){.ur-r{grid-template-columns:7.5em minmax(0,1fr)}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.fig{min-height:340px}table{font-size:13px}th,td{padding:6px 4px}.stations{grid-template-columns:1fr}.st::after{display:none}.sec-h h2{font-size:28px}.case{padding:18px 16px 22px}
+.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}
+.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--ink2)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="hdr"><div class="wrap">
+  <a class="logo" href="#top" aria-label="VC Index, top"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 15V9M9 15V3M14.5 15v-8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>VC Index</a>
+  <nav class="pills" aria-label="Sections"><a href="#index">Index</a><a href="#rankings">Rankings</a><a href="#funnel">Funnel</a><a href="#pages">Portfolio pages</a><a href="#failures">Failures</a><a href="#since-2016">Since 2016</a><a href="#data">Data</a><a href="#method">Method</a></nav>
+  <div class="find"><svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.5" cy="7.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 12l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <input id="q" type="search" placeholder="Search investors" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="q-list" aria-label="Search investors"><ul class="results" id="q-list" role="listbox" hidden></ul></div>
+</div></header>
+<main class="wrap" id="top">
+  <section class="top">
+    <div><h1 class="serif" id="h1">How often each investor's startups fail, compared with similar deals</h1>
+      <div class="vs" id="vs"></div>
+      <p class="cap" id="lede">Loading…</p>
+      <p class="stamp" id="stamp"></p></div>
+    <dl class="kpis" id="kpis"></dl>
+  </section>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="Investor type" id="types">
+      <button type="button" data-t="venture">Venture firms</button><button type="button" data-t="accelerator">Accelerators</button><button type="button" data-t="angel">Angel groups</button><button type="button" data-t="public">Government</button><button type="button" data-t="all">Everyone</button></div>
+    <div class="opts"><label>Minimum portfolio <select id="f-min"><option>10</option><option selected>25</option><option>50</option><option>100</option><option>250</option></select></label>
+      <span>Count failures from</span><span class="toggle" role="group" aria-label="Count failures from" id="modes"><button type="button" data-m="b">Our checks + sources</button><button type="button" data-m="r">Sources only</button></span></div>
+  </div>
+
+  <section class="sec" id="index">
+    <div class="card"><div class="tabs" role="group" aria-label="Measure" id="metric"><button type="button" data-k="ratio">Failure ratio</button><button type="button" data-k="excess">Excess failures</button><button type="button" data-k="cap">Raised by failed companies</button><button type="button" data-k="p">Chance worse</button><button type="button" data-k="exits">Exits vs. peers</button></div>
+      <div class="ch-top"><div><h3 class="serif" id="big-t">Failure ratio</h3><p class="card-s" id="big-s"></p></div>
+        <div class="tools"><select id="big-set" aria-label="Firms shown"><option value="worst">Top 30</option><option value="best">Bottom 30</option><option value="largest">30 largest portfolios</option></select>
+          <input type="search" id="pin" list="firmlist" placeholder="Add a firm" aria-label="Add a firm to the chart"><datalist id="firmlist"></datalist>
+          <button class="iconbtn" type="button" id="big-tbl" aria-pressed="false" aria-label="Show as table"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="2.5" y="3" width="13" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M2.5 7h13M2.5 11h13M7 3v12" stroke="currentColor" stroke-width="1.6"/></svg></button></div></div>
+      <div class="chips" id="pins"></div>
+      <div class="legend" id="reg-legend"></div>
+      <div class="scroll"><div class="wide" id="big"></div></div>
+      <div id="big-table" hidden class="scroll"></div></div></section>
+
+  <section class="sec" id="rankings"><div class="sec-h"><h2 class="serif"><span class="sq"></span>Rankings</h2></div>
+    <p class="point" id="lb-point"></p>
+    <div class="card"><div class="filters"><input type="search" id="f-q" placeholder="Filter by name" aria-label="Filter the rankings by name" autocomplete="off">
+        <select id="f-country" aria-label="Firm country"><option value="">Any country</option></select>
+        <select id="f-sort" aria-label="Sort by"><option value="ratio">Sort by failure ratio</option><option value="excess">Sort by excess failures</option><option value="cap">Sort by money raised by failed companies</option><option value="deaths">Sort by number of failures</option><option value="p">Sort by chance worse</option><option value="exits">Sort by exits vs. peers</option><option value="n">Sort by portfolio size</option></select>
+        <select id="f-dir" aria-label="Order"><option value="desc">Highest first</option><option value="asc">Lowest first</option></select></div>
+      <div class="scroll"><table id="ledger"><thead><tr><th class="n">Rank</th><th>Firm</th><th class="n">Companies</th><th class="n">Failed</th><th class="n">Expected</th><th>Failure ratio (90% interval)</th><th class="n">Chance worse</th><th class="n">Exits vs. peers</th><th class="n">Raised by failed companies</th></tr></thead><tbody></tbody></table></div>
+      <button class="more" id="more" type="button">Show more</button>
+      <div id="also"></div></div></section>
+
+  <section class="sec" id="funnel"><div class="sec-h"><h2 class="serif"><span class="sq"></span>Funnel plot</h2></div>
+    <div class="fgrid"><div class="card"><div class="ch-top"><div><h3 class="serif">Failure ratio vs. expected failures</h3><p class="card-s">Raw ratios, before shrinkage. The curves are the 95% and 99.8% limits for a firm that performs exactly like its peers.</p></div></div>
+        <div class="fig" id="fig"><svg id="plot" role="img" aria-label="Funnel plot of each firm's failure ratio against its expected failures"></svg></div></div>
+      <aside class="card read"><h3 class="serif">Firms by band</h3><ul class="tally" id="tally"></ul>
+        <p class="sub">By chance alone, about 1 firm in 40 lands above the 95% curve, and 1 in 1,000 above the 99.8% curve.</p></aside></div></section>
+
+  <section class="sec" id="pages"><div class="sec-h"><h2 class="serif"><span class="sq"></span>Portfolio pages</h2></div>
+    <div class="vs" id="hide-point"></div>
+    <div class="card blk"><div class="blk-h"><h3 class="serif">YC companies: expected vs. listed failures</h3><p class="card-s">Expected uses YC's failure rate for each batch, adjusted for how the firm's other YC picks did. Firms listing 10 or more YC companies.</p><p class="card-s" id="hid-note"></p></div>
+      <div class="scroll"><table class="stack" id="hid-table"><thead><tr><th>Firm</th><th class="n">Listed</th><th class="n">Expected to fail</th><th class="n">Failed</th><th class="n">Gap</th><th class="n">Odds by chance</th></tr></thead><tbody></tbody></table></div><button class="more" id="hid-more" type="button">Show more</button></div>
+    <div class="card blk"><div class="blk-h"><h3 class="serif">Failed but still listed</h3><p class="card-s" id="listed-s"></p></div>
+      <div class="scroll"><table class="stack" id="listed-table"><thead><tr><th>Firm</th><th class="n">Listed</th><th class="n">Checked</th><th class="n">Dead</th><th>Share dead</th><th>Examples</th></tr></thead><tbody></tbody></table></div>
+      <button class="more" id="listed-more" type="button">Show more</button></div>
+    <div class="card blk" id="gone-card" hidden><div class="blk-h"><h3 class="serif">Removed from the page</h3><p class="card-s">On an archived copy of the firm's page, gone from today's. Firms with 10 or more removed companies we could check.</p></div>
+      <div class="scroll"><table class="stack" id="gone-table"><thead><tr><th>Firm</th><th class="n">Removed</th><th class="n">Checked</th><th class="n">Dead</th><th>Share dead, removed</th><th class="n">Share dead, still listed</th></tr></thead><tbody></tbody></table></div>
+      <button class="more" id="gone-more" type="button">Show more</button></div></section>
+
+  <section class="sec" id="failures"><div class="sec-h"><h2 class="serif"><span class="sq"></span>Largest failures</h2></div>
+    <p class="point" id="grave-point"></p>
+    <div class="card"><div class="ch-top"><div><h3 class="serif">Total raised</h3><p class="card-s">Funding raised before shutting down, all investors combined. Color is the company's region.</p></div></div>
+      <div class="scroll"><div class="wide" id="grave-chart"></div></div>
+      <div class="scroll"><table class="stack" id="grave"><thead><tr><th>Company</th><th>Country</th><th>Sector</th><th class="n">Raised</th><th>Investors</th></tr></thead><tbody></tbody></table></div>
+      <button class="more" id="grave-more" type="button">Show more</button></div></section>
+
+  <section class="sec" id="since-2016"><div class="sec-h"><h2 class="serif"><span class="sq"></span>Failures since 2016</h2></div>
+    <p class="point" id="blow-point">The round data ends in 2015, so these are added by hand. Each investor links to a source.</p>
+    <div class="card"><div class="scroll"><table class="stack" id="blow"><thead><tr><th>Company</th><th class="n">Failed</th><th>Outcome</th><th class="n">Raised</th><th>What happened</th><th>Investors</th></tr></thead><tbody></tbody></table></div>
+      <button class="more" id="blow-more" type="button">Show more</button></div></section>
+
+  <section class="sec" id="data"><div class="sec-h"><h2 class="serif"><span class="sq"></span>vcgraph, the Plaid for VCs</h2></div>
+    <p class="point" id="data-point">One API over about 50 venture data sources. Every record keeps its source and date.</p>
+    <div class="stations" id="stations"></div>
+    <div class="api"><div class="card"><h3 class="serif">Download and API</h3><p class="card-s"><a href="https://github.com/pvarshh/vc-index/releases/tag/data-latest" rel="noopener">Download the graph</a> as a SQLite file, or <a href="https://github.com/pvarshh/vc-index" rel="noopener">get the code</a>. Non-commercial use; <a href="https://github.com/pvarshh/vc-index/blob/main/DATA-LICENSE.md" rel="noopener">terms by source</a>.</p>
+<pre>$ python3 -m vcgraph.api
+GET /v1/lookup?scheme=domain&amp;value=webvan.com
+GET /v1/firms?q=sequoia&amp;type=vc&amp;country=USA
+GET /v1/firms/{id}
+GET /v1/firms/{id}/investments?status=closed
+GET /v1/companies/{id}
+GET /v1/index?type=venture&amp;min=25&amp;mode=reported
+GET /v1/sources</pre>
+        <div class="ids" id="ids"></div></div>
+      <div class="card"><h3 class="serif">Example response</h3><p class="card-s"><code>GET /v1/companies/c_14783cf8b9ad</code>, trimmed.</p>
+<pre>{"company": {"name": "Webvan", "domain": "webvan.com", "country": "USA",
+             "funding_total_usd": 400000000},
+ "status":  {"status": "closed", "basis": "reported", "date": "2001-07-01",
+             "source": "crunchbase2013"},
+ "outcomes": [
+  {"source": "crunchbase2013", "status": "closed", "as_of": "2013-12-12"},
+  {"source": "crunchbase2015", "status": "closed", "as_of": "2015-12-04"},
+  {"source": "dns_liveness", "status": "presumed_closed", "basis": "inferred",
+   "as_of": "2026-12-09", "detail": "website domain no longer resolves"},
+  {"source": "websites", "status": "presumed_closed", "basis": "inferred",
+   "as_of": "2026-12-10", "url": "https://webvan.com/"}],
+ "identifiers": [{"scheme": "domain", "value": "webvan.com"},
+                 {"scheme": "crunchbase", "value": "/organization/webvan"}]}</pre></div></div>
+    <div class="card"><div class="ch-top"><div><h3 class="serif">Sources</h3><p class="card-s">Record counts before merging. The same company often appears in several sources.</p></div></div>
+      <div class="scroll"><table class="stack" id="sources"><thead><tr><th>Source</th><th>As of</th><th class="n">Investors</th><th class="n">Companies</th><th class="n">Investments</th><th class="n">Outcomes</th><th>License</th></tr></thead><tbody></tbody></table></div>
+      <div id="conn" style="padding:14px 18px 18px"></div></div></section>
+
+  <section class="sec" id="method"><div class="sec-h"><h2 class="serif"><span class="sq"></span>Method</h2></div><div id="method-body"></div></section>
+</main>
+<footer><div class="wrap" id="foot">Built from open data.</div></footer>
+<div class="tip" id="tip" role="status"></div>
+<dialog id="dlg" aria-label="Firm details"><button class="x" id="dlg-x" type="button">Close</button><div id="dlg-body"></div></dialog>
+<script>
+{
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=n=>n==null?'':Number(n).toLocaleString('en-US');
+const pct=p=>p>=.9995?'>99.9%':p<=.0005?'<0.1%':(p*100).toFixed(p>.99||p<.01?1:0)+'%';
+const money=v=>{if(!v)return '—';for(const[d,s]of[[1e9,'B'],[1e6,'M'],[1e3,'K']])if(v>=d)return '$'+(v/d).toFixed(v/d<10?1:0)+s;return '$'+v};
+const plural=(n,one,many)=>`${fmt(n)} ${n===1?one:many}`;
+const longDate=s=>{const[y,m,d]=String(s||'').split('-').map(Number);return y&&m&&d?new Date(y,m-1,d).toLocaleDateString('en-US',{day:'numeric',month:'long',year:'numeric'}):esc(s)};
+const GROUPS={venture:['vc','corporate_vc','private_equity','sovereign','family_office','hedge_fund','asset_manager','unknown'],accelerator:['accelerator'],angel:['angel_group'],public:['government','university']};
+const COHORT={venture:'venture firms',accelerator:'accelerators',angel:'angel groups',public:'government programs',all:'investors'};
+const TYPES={vc:'Venture firm',corporate_vc:'Corporate VC',private_equity:'Private equity or growth',sovereign:'Sovereign fund',accelerator:'Accelerator',angel_group:'Angel group',government:'Government program',university:'University',lender:'Lender',crowdfunding:'Crowdfunding platform',family_office:'Family office',hedge_fund:'Hedge fund',asset_manager:'Asset manager',bank:'Bank',unknown:'Investor'};
+const STAGES={seed:'seed',series_a:'Series A',series_b:'Series B',series_c_plus:'Series C+',venture_unlabeled:'venture round',late:'late stage',debt:'debt',grant:'grant',other:'other round'};
+const REG={na:'North America',eu:'Europe',ap:'Asia-Pacific',row:'Rest of world'};
+const OUTCOME={bankruptcy:'Bankruptcy',shutdown:'Shutdown',fraud_collapse:'Fraud collapse',fire_sale:'Fire sale',delisted_collapse:'Delisted'};
+const NA=new Set(['USA','CAN']),EU=new Set('GBR DEU FRA ESP ITA NLD SWE CHE IRL FIN DNK NOR BEL AUT PRT POL CZE EST LTU LVA UKR RUS GRC HUN ROU BGR LUX ISL CYP MLT SVN SVK HRV SRB BLR MCO LIE'.split(' ')),AP=new Set('CHN IND JPN KOR SGP HKG TWN IDN MYS THA VNM PHL AUS NZL PAK BGD LKA NPL KAZ'.split(' '));
+const regOf=c=>!c?'row':NA.has(c)?'na':EU.has(c)?'eu':AP.has(c)?'ap':'row';
+const FAMILIES=[['Our own checks',['websites','dns_liveness','portfolios','sec_acquisitions']],['Regulatory filings',['sec_form_d','sec_adv','sbir']],['Open datasets',['crunchbase2015','crunchbase2013','fliar','techeu','wikidata','yc','cbinsights_unicorns','india_trakin','ritter_ipo']],['Compiled by hand',['curated']]];
+const KNOWN=new Set(FAMILIES.flatMap(f=>f[1]));
+const VERDICT={dead:'dead',alive:'alive',moved:'redirected',acquired:'acquired',repurposed:'reused by someone else',unknown:'no verdict'};
+const IDNAME={domain:'Web domain',sec_cik:'SEC filer number',crunchbase:'Crunchbase',ticker:'Stock ticker',wikidata:'Wikidata',sec_crd:'SEC adviser number',yc:'YC',lei:'LEI',permid:'PermID',uk_companies_house:'UK Companies House'};
+const METRICS={
+  ratio:{t:'Failure ratio',s:"Failed ÷ expected, pulled toward 1.0 for small portfolios. 1.0 is the peer average.",v:f=>M(f)[2],show:v=>v.toFixed(2),ref:1},
+  excess:{t:'Excess failures',s:'Failed − expected.',v:f=>M(f)[0]-M(f)[1],show:v=>v.toFixed(0)},
+  cap:{t:'Raised by failed companies',s:'Money raised by the firm\'s companies that failed, from all investors.',v:f=>f.cap[st.mode==='r'?0:1],show:v=>money(v)},
+  p:{t:'Chance worse than peers',s:'Probability the true failure ratio is above 1.',v:f=>M(f)[5],show:v=>Math.round(v*100)+'%'},
+  exits:{t:'Exits vs. peers',s:'Exits ÷ expected exits, pulled toward 1.0. Higher is better.',v:f=>f.x&&f.x[2]!=null?f.x[2]:0,show:v=>v.toFixed(2),ref:1},
+  deaths:{v:f=>M(f)[0]},n:{v:f=>f.n}};
+let D,SRC={},byId={},pins=[],st={type:'venture',min:25,mode:'b',metric:'ratio',set:'worst',sort:'ratio',dir:'desc',q:'',country:'',shown:25,grave:10,blow:10,tbl:false};
+try{Object.assign(st,JSON.parse(localStorage.getItem('vcindex-v1')||'{}'),{q:'',shown:25,grave:10,blow:10})}catch(e){}
+const save=()=>{try{localStorage.setItem('vcindex-v1',JSON.stringify({type:st.type,min:st.min,mode:st.mode,metric:st.metric,set:st.set,sort:st.sort,dir:st.dir}))}catch(e){}};
+const M=f=>f[st.mode];
+const Z={.999:3.09,.975:1.96,.025:-1.96,.001:-3.09};
+function lim(q,mu){if(mu<=0)return 0;if(mu>400)return Math.max(0,mu+Z[q]*Math.sqrt(mu));let k=0,p=Math.exp(-mu),c=p;while(c<q){k++;p*=mu/k;c+=p}return Math.max(0,k-(p>0?(c-q)/p:0))}
+function verdict(o,e){if(e<=0)return 'in';if(o>lim(.999,e))return 'worst';if(o>lim(.975,e))return 'worse';if(o<lim(.025,e))return 'better';return 'in'}
+const groupOf=t=>Object.keys(GROUPS).find(g=>GROUPS[g].includes(t))||'all';
+function cohort(type=st.type){const g=type==='all'?null:GROUPS[type];return D.firms.filter(f=>(!g||g.includes(f.type))&&f.n>=st.min&&M(f)[2]!=null)}
+const by=(k,list)=>list.slice().sort((a,b)=>METRICS[k].v(b)-METRICS[k].v(a)||b.n-a.n);
+function tallyOf(list){const n={worst:0,worse:0,in:0,better:0,best:0};for(const f of list){const m=M(f);n[verdict(m[0],m[1])]++;if(m[1]>0&&m[0]<lim(.001,m[1]))n.best++}return n}
+const srcNames=s=>esc(String(s||'').split(',').filter(Boolean).map(x=>(SRC[x]||{}).name||x).join('; '));
+const srcOf=id=>D.meta.sources.find(s=>s.id===id)||{};
+
+function columns(items,{val,show,color,small,label,idx,h=190,ref}){
+  const max=Math.max(1e-9,ref||0,...items.map(val))*1.06;
+  const line=ref!=null?`<span class="ref" style="bottom:${(108+h*ref/max).toFixed(1)}px"><em>Peer average</em></span>`:'';
+  return `<div class="colchart" style="grid-template-columns:repeat(${items.length},minmax(0,1fr))">${line}${items.map(it=>{const v=val(it),hp=Math.max(0,v)/max*100,c=color(it);
+    return `<button class="col" type="button" style="--h:${h}px" data-i="${idx(it)}" aria-label="${esc(label(it))}: ${esc(show(v))}"><span class="plot"><span class="bar${small(it)?' small':''}${hp<14||show(v).length>4?' lo':''}" style="height:${hp.toFixed(1)}%;--c:${c}"><span class="v">${esc(show(v))}</span></span></span><span class="lab"><span>${esc(label(it))}</span></span></button>`}).join('')}</div>`}
+function firmChart(list,k,h){const m=METRICS[k];return columns(list,{val:m.v,show:m.show,color:f=>`var(--${f.reg})`,small:f=>f.n<50,label:f=>f.name,idx:f=>byId[f.id],h,ref:m.ref})}
+
+function renderTop(){const c=cohort(),n=tallyOf(c),t=D.meta.totals,w=D.meta.web||{verdicts:{}},sc=D.meta.status_counts;
+  const order=by('ratio',c),few=order.filter(f=>f.n<=40),hiF=few[0]||order[0],loF=(few.filter(f=>M(f)[1]>=4).slice(-1)[0])||order[order.length-1];
+  const ex=f=>`<div><h4><button class="linkbtn" data-i="${byId[f.id]}" type="button">${esc(f.name)}</button><span>#${fmt(order.indexOf(f)+1)} of ${fmt(c.length)}, ${fmt(f.n)} companies</span></h4>${unitRows([['Failed',M(f)[0],'f',fmt(M(f)[0])],['Expected',M(f)[1],'e',M(f)[1].toFixed(1)]])}</div>`;
+  $('#vs').innerHTML=c.length?ex(hiF)+(loF&&loF!==hiF?ex(loF):''):'';
+  $('#lede').textContent=c.length?`Expected: how many would fail at the rate of deals at the same stage, in the same year and country.`:'No firm in this view has enough companies to rank. Try a smaller minimum portfolio or another investor type.';
+  $('#stamp').textContent=`Updated nightly. Last build ${longDate(D.meta.built_at)}.`;
+  const K=[['Investors',fmt(t.firms),`${fmt(c.length)} ${COHORT[st.type]} ranked`],['Companies',fmt(t.companies),`in ${fmt(t.countries)} countries`],['Investments',fmt(t.investments),'from funding rounds and SEC filings'],
+    ['Websites checked',fmt(w.checked),`${fmt(w.verdicts.dead||0)} dead (${w.checked?Math.round(100*(w.verdicts.dead||0)/w.checked):0}%)`],['Exits',fmt((sc.acquired||0)+(sc.ipo||0)),`${fmt(sc.acquired||0)} acquisitions, ${fmt(sc.ipo||0)} IPOs`],['Funds',fmt(t.funds),'from SEC Form D and ADV']];
+  $('#kpis').innerHTML=K.map(([l,v,s])=>`<div><dt>${esc(l)}</dt><dd>${esc(v)}</dd><small>${esc(s)}</small></div>`).join('')}
+
+function renderBig(){const c=cohort(),k=st.metric,m=METRICS[k];
+  let list=st.set==='worst'?by(k,c).slice(0,30):st.set==='best'?by(k,c).reverse().slice(0,30):c.slice().sort((a,b)=>b.n-a.n).slice(0,30);
+  for(const id of pins){const f=D.firms[byId[id]];if(f&&!list.includes(f)&&M(f)[2]!=null)list.push(f)}
+  if(st.set!=='largest')list=by(k,list);if(st.set==='best')list.reverse();
+  $('#big-t').textContent=m.t;$('#big-s').textContent=`${m.s} ${fmt(list.length)} of ${fmt(c.length)} shown.`;
+  $('#big').innerHTML=list.length?firmChart(list,k,250):'<p class="status">No firms here. Try a smaller minimum portfolio or another investor type.</p>';
+  $('#pins').innerHTML=pins.map(id=>{const f=D.firms[byId[id]];return f?`<button class="chip" type="button" data-unpin="${esc(id)}" aria-label="Remove ${esc(f.name)}">${esc(f.name)} ✕</button>`:''}).join('');
+  $('#big-table').hidden=!st.tbl;$('#big').parentElement.hidden=st.tbl;$('#big-tbl').setAttribute('aria-pressed',st.tbl);
+  if(st.tbl)$('#big-table').innerHTML=`<table><thead><tr><th>Firm</th><th>Region</th><th class="n">${esc(m.t)}</th><th class="n">Companies</th></tr></thead><tbody>${list.map(f=>`<tr class="row" data-i="${byId[f.id]}" tabindex="0"><td>${esc(f.name)}</td><td>${esc(REG[f.reg])}</td><td class="n">${esc(m.show(m.v(f)))}</td><td class="n">${fmt(f.n)}</td></tr>`).join('')}</tbody></table>`}
+
+function legend(){$('#reg-legend').innerHTML=Object.entries(REG).map(([k,v])=>`<span><i style="background:var(--${k})"></i>${v}</span>`).join('')+`<span><span class="chk"></span>Under 50 companies</span>`}
+
+const VCOL={worst:'var(--accent)',worse:'var(--accent2)',in:'var(--ink2)',better:'var(--ink)'};
+let pts=[];
+function drawPlot(){
+  const s=$('#plot'),W=s.clientWidth,H=s.clientHeight;if(!W||!H||!D)return;
+  const narrow=W<520,L=narrow?30:40,R=10,T=14,B=34,firms=cohort();if(!firms.length){s.innerHTML='';return}
+  const maxE=Math.max(2,...firms.map(f=>M(f)[1])),minE=.3;
+  const ys=firms.map(f=>M(f)[1]>0?M(f)[0]/M(f)[1]:0).sort((a,b)=>a-b),yMax=Math.max(2.5,Math.min(8,(ys[Math.floor(ys.length*.995)]||3)*1.08));
+  const x=e=>L+(Math.log(Math.max(e,minE))-Math.log(minE))/(Math.log(maxE*1.15)-Math.log(minE))*(W-L-R);
+  const yR=v=>T+(1-v/yMax)*(H-T-B),y=v=>yR(Math.min(v,yMax));
+  const fun=D.funnel.filter(r=>r[0]<=maxE*1.15),path=k=>fun.map((r,i)=>`${i?'L':'M'}${x(r[0]).toFixed(1)},${yR(r[k]).toFixed(1)}`).join('');
+  let g=`<defs><clipPath id="clip"><rect x="${L}" y="${T-6}" width="${W-L-R}" height="${H-T-B+12}"/></clipPath></defs>`;
+  for(let v=0;v<=yMax;v+=yMax>5?2:.5){g+=`<line x1="${L}" x2="${W-R}" y1="${yR(v)}" y2="${yR(v)}" stroke="var(--grid)"/>`;if(!narrow||v%1===0)g+=`<text x="${L-6}" y="${yR(v)+4}" text-anchor="end">${v}</text>`}
+  for(const e of [0.5,1,2,5,10,20,50,100,200])if(e>=minE&&e<=maxE*1.15)g+=`<text x="${x(e)}" y="${H-B+17}" text-anchor="middle">${e}</text>`;
+  g+=`<text x="${(L+W-R)/2}" y="${H-3}" text-anchor="middle">Expected failures (log scale)</text>`;
+  const top=path(2)+`L${x(fun[fun.length-1][0])},${T-6}L${x(fun[0][0])},${T-6}Z`;
+  g+=`<g clip-path="url(#clip)"><path d="${top}" fill="var(--wash)"/><path d="${path(4)}" fill="none" stroke="var(--ink2)" stroke-width="1.5"/><path d="${path(2)}" fill="none" stroke="var(--ink2)" stroke-width="1"/><path d="${path(1)}" fill="none" stroke="var(--ink2)" stroke-width="1"/></g>`;
+  g+=`<line x1="${L}" x2="${W-R}" y1="${yR(1)}" y2="${yR(1)}" stroke="var(--ink)"/>`;
+  const at=fun.reduce((b,r)=>Math.abs(x(r[0])-(L+.66*(W-L-R)))<Math.abs(x(b[0])-(L+.66*(W-L-R)))?r:b,fun[0]);
+  if(!narrow)g+=`<text x="${x(at[0])}" y="${yR(at[4])-6}">99.8% limit</text><text x="${x(at[0])}" y="${yR(at[2])-5}">95% limit</text><text x="${L+6}" y="${yR(1)-6}">as expected</text>`;
+  pts=firms.map(f=>{const m=M(f),r=m[1]>0?m[0]/m[1]:0;return{f,cx:x(m[1]),cy:y(r),r,v:verdict(m[0],m[1])}});
+  const order={in:0,better:1,worse:2,worst:3};
+  g+=pts.slice().sort((a,b)=>order[a.v]-order[b.v]).map(p=>{const cx=p.cx.toFixed(1),c=VCOL[p.v],op=p.v==='in'?' fill-opacity=".45"':'';return p.r>yMax?`<path d="M${cx},${T-5} l5,8 h-10 z" fill="${c}"/>`:`<circle cx="${cx}" cy="${p.cy.toFixed(1)}" r="4" fill="${c}"${op} stroke="var(--bg)" stroke-width="1.5"/>`}).join('');
+  const lab=pts.filter(p=>p.v==='worst').sort((a,b)=>M(b.f)[2]-M(a.f)[2]).slice(0,narrow?3:7),used=[];
+  for(const p of lab){const ty=Math.max(T+26,p.cy-9);if(used.some(t=>Math.abs(t-ty)<14))continue;used.push(ty);const end=p.cx>W*.7;g+=`<text x="${p.cx+(end?-8:8)}" y="${ty}" text-anchor="${end?'end':'start'}" style="fill:var(--ink)">${esc(p.f.name.length>28?p.f.name.slice(0,26)+'…':p.f.name)}</text>`}
+  s.innerHTML=g}
+function renderTally(){const c=cohort(),n=tallyOf(c);
+  const rows=[['worst','Above the 99.8% limit','Worse than chance explains'],['worse','Between 95% and 99.8%','Probably worse than peers'],['in','Inside the limits','In line with peers'],['better','Below the lower 95% limit','Better than peers']];
+  $('#tally').innerHTML=rows.map(([k,a,b])=>`<li><i style="background:${VCOL[k]}${k==='in'?';opacity:.45':''}"></i><b>${fmt(n[k])}</b><span>${a}<small>${b}</small></span></li>`).join('');}
+function nearest(ev){const r=$('#plot').getBoundingClientRect(),mx=ev.clientX-r.left,my=ev.clientY-r.top;let b=null,bd=24*24;for(const p of pts){const d=(p.cx-mx)**2+(p.cy-my)**2;if(d<bd){bd=d;b=p}}return b}
+
+function ciGlyph(m){const W=84,H=14,x=v=>4+Math.min(v,3)/3*(W-8);return `<svg width="${W}" height="${H}" style="vertical-align:middle;margin-left:8px" aria-hidden="true"><line x1="${x(1)}" x2="${x(1)}" y1="1" y2="${H-1}" stroke="var(--ink2)"/><line x1="${x(m[3])}" x2="${x(m[4])}" y1="7" y2="7" stroke="var(--ink)" stroke-width="2" stroke-linecap="round"/><circle cx="${x(m[2])}" cy="7" r="4" fill="var(--ink)" stroke="var(--bg)" stroke-width="2"/></svg>`}
+function firmSub(f){return `${esc(TYPES[f.type]||f.type)}${f.country?', '+esc(f.country):''}${f.y?(f.y[0]===f.y[1]?`, deals in ${f.y[0]}`:`, deals ${f.y[0]}–${f.y[1]}`):''}${f.shame.length?`, ${plural(f.shame.length,'failure','failures')} since 2016`:''}`}
+function renderLedger(){
+  const sorted=by(st.sort,cohort().filter(f=>!st.country||f.country===st.country)),base=st.dir==='asc'?sorted.reverse():sorted,rank=new Map(base.map((f,i)=>[f,i+1])),q=st.q.trim().toLowerCase();
+  const list=q?base.filter(f=>f.name.toLowerCase().includes(q)):base;
+  $('#ledger tbody').innerHTML=list.slice(0,st.shown).map(f=>{const m=M(f),x=f.x;return `<tr class="row" data-i="${byId[f.id]}" tabindex="0"><td class="n">${rank.get(f)}</td><td><span class="dot" style="background:var(--${f.reg})"></span><span class="nm">${esc(f.name)}</span><div class="sub">${firmSub(f)}</div></td><td class="n">${fmt(f.n)}</td><td class="n">${fmt(m[0])}</td><td class="n">${m[1].toFixed(1)}</td><td class="n" style="text-align:left">${m[2].toFixed(2)}${ciGlyph(m)}<div class="sub">${m[3].toFixed(2)} to ${m[4].toFixed(2)}</div></td><td class="n">${pct(m[5])}</td><td class="n">${x&&x[2]!=null?`${x[2].toFixed(2)}<div class="sub">${fmt(x[0])} vs ${x[1].toFixed(0)} expected</div>`:'—'}</td><td class="n">${money(f.cap[st.mode==='r'?0:1])}</td></tr>`}).join('')||`<tr><td colspan="9" class="status">${q?'No ranked firm here matches. Other matches are below.':'No firms match. Try a smaller minimum portfolio or another investor type.'}</td></tr>`;
+  $('#more').hidden=list.length<=st.shown;$('#more').textContent=`Show ${fmt(Math.min(25,list.length-st.shown))} more of ${fmt(list.length-st.shown)}`;
+  $('#lb-point').textContent=`${fmt(base.length)} ${COHORT[st.type]} with ${st.min} or more companies.`;
+  renderAlso(q,new Set(list))}
+const GROUPNAME={venture:'Venture firms',accelerator:'Accelerators',angel:'Angel groups',public:'Government',all:'Everyone'};
+const LISTED_WHY='firms tend to take failed companies off their websites, so the current list says little about how many failed';
+function whyNot(f){const g=groupOf(f.type);if(st.type!=='all'&&g!==st.type)return `Ranked under ${GROUPNAME[g]}. Switch the investor type above to see it.`;
+  if(f.n<st.min)return f.n<D.meta.min_portfolio?`Only ${fmt(f.n)} of its investments are on public record or an archived page, which is too few to rank. ${f.nl?`Another ${fmt(f.nl)} appear only on its current website, and those don't count.`:''}`:`${fmt(f.n)} companies, under your minimum of ${st.min}.`;
+  if(st.country&&f.country!==st.country)return 'Based outside the country you filtered on.';return ''}
+function renderAlso(q,shown){const el=$('#also');if(!q){el.innerHTML='';return}
+  const hit=D.firms.filter(f=>!shown.has(f)&&f.name.toLowerCase().includes(q)),rk=f=>f.n>=D.meta.min_portfolio;
+  const other=hit.filter(rk).slice(0,10),web=hit.filter(f=>!rk(f)).slice(0,10),dir=D.directory.filter(r=>r[0].toLowerCase().includes(q)).slice(0,10);
+  if(!other.length&&!web.length&&!dir.length){el.innerHTML='';return}
+  const li=f=>`<li><button class="linkbtn" data-i="${byId[f.id]}" type="button">${esc(f.name)}</button> <span class="sub">${M(f)[2]!=null&&rk(f)?`failure ratio ${M(f)[2].toFixed(2)}. `:''}${f.pg?`${fmt(f.pg[2])} of ${fmt(f.pg[1])} companies on its website have dead sites. `:''}${esc(whyNot(f))}</span></li>`;
+  el.innerHTML=`<div class="also">${other.length?`<h4>Ranked under another filter</h4><ul>${other.map(li).join('')}</ul>`:''}${web.length?`<h4>Too few companies to rank, website checked</h4><ul>${web.map(li).join('')}</ul>`:''}${dir.length?`<h4>Too few companies to rank</h4><ul>${dir.map(r=>`<li><button class="linkbtn" data-d="${D.directory.indexOf(r)}" type="button">${esc(r[0])}</button> <span class="sub">${esc(dirLine(r))}</span></li>`).join('')}</ul>`:''}</div>`}
+const dirLine=r=>`${TYPES[r[1]]||r[1]||'Investor'}${r[2]?', '+r[2]:''}. ${r[7]?`${fmt(r[7])} SEC fund ${r[7]===1?'filing':'filings'}${r[8]?` since ${r[8]}`:''}. `:''}${fmt(r[3])} ${r[3]===1?'company':'companies'} on record${r[6]?`, ${fmt(r[6])} more on its website`:''}.`;
+
+const WHY={dns:'Domain gone',parked:'Parked or for sale',placeholder:'Hosting placeholder',shutdown:'Shutdown notice on site',unreachable:'No response',repurposed:'Domain reused by someone else'};
+function evidence(c){if(c[10]!=='dead')return null;const d=c[11]||'',i=d.indexOf(':'),w=i>0?d.slice(0,i):d;return {why:WHY[w]||w,ev:i>0?d.slice(i+1).trim():''}}
+function howWeKnow(c){if(c[9]==='closed')return `Reported closed<div class="sub">${esc((SRC[c[6]==='websites'||c[6]==='dns_liveness'?'crunchbase2015':c[6]]||{}).name||'')}</div>`;
+  const e=evidence(c);return e?`${esc(e.why)}<div class="sub">${esc(e.ev)}${c[7]?`, ${esc(c[7])}`:''}</div>`:c[6]==='yc'?'Inactive in YC\'s register':'Domain gone'}
+const odds=p=>p<1e-6?'under 1 in a million':p<0.5?`1 in ${fmt(Math.round(1/p))}`:pct(p);
+const sq=(k,cls)=>{let h='';for(let i=0;i<k;i++)h+=`<i${cls?` class="${cls}"`:''}></i>`;return h};
+const unitRows=rows=>`<div class="ur">${rows.map(([l,v,cls,txt])=>`<div class="ur-r"><span>${l}</span><span class="units">${sq(Math.min(400,Math.round(v)),cls)}<b>${txt}</b></span></div>`).join('')}</div>`;
+const kp=(l,v,s)=>`<div><dt>${esc(l)}</dt><dd>${v}</dd>${s?`<small>${s}</small>`:''}</div>`;
+function peerHist(f){const g=groupOf(f.type),c=cohort(g);if(c.length<20||M(f)[2]==null)return '';
+  const vals=c.map(x=>M(x)[2]).sort((a,b)=>a-b),hiV=Math.max(2,Math.min(4,vals[Math.floor(vals.length*.99)])),B=40,step=hiV/B,bins=new Array(B).fill(0);
+  for(const v of vals)bins[Math.min(B-1,Math.floor(v/step))]++;
+  const mx=Math.max(...bins),r=M(f)[2],me=Math.min(B-1,Math.floor(r/step)),below=vals.filter(v=>v<r).length;
+  return `<div><h4>Compared with ${fmt(c.length)} ${COHORT[g]}</h4><div class="hist">${bins.map((b,i)=>`<i style="height:${(b/mx*100).toFixed(1)}%"${i===me?' class="me"':''}></i>`).join('')}<span class="one" style="left:${(100/hiV).toFixed(2)}%"><em>Peer average</em></span></div>
+    <div class="axis"><span>0</span><span>Failure ratio ${esc(r.toFixed(2))}, higher than ${pct(below/c.length)} of them</span><span>${hiV.toFixed(1)}+</span></div></div>`}
+function deathYears(dead){const ys=dead.map(d=>d[1]).filter(y=>y&&y>1960);if(ys.length<3)return '';
+  const a=Math.min(...ys),b=Math.max(...ys),cnt={};ys.forEach(y=>cnt[y]=(cnt[y]||0)+1);const mx=Math.max(...Object.values(cnt)),pk=Object.entries(cnt).sort((p,q)=>q[1]-p[1]||p[0]-q[0])[0];
+  let bars='';for(let y=a;y<=b;y++)bars+=`<i style="height:${((cnt[y]||0)/mx*100).toFixed(1)}%" title="${y}: ${cnt[y]||0}"></i>`;
+  return `<div><h4>Failures by year the firm invested</h4><div class="yrs">${bars}</div><div class="axis"><span>${a}</span><span>Peak: ${esc(pk[0])} (${fmt(pk[1])})</span><span>${b}</span></div></div>`}
+function siteFindings(f){if(!f.pg)return '';
+  return `<p>Its website lists ${fmt(f.pg[0])} companies. We could check ${fmt(f.pg[1])}, and ${fmt(f.pg[2])} have dead sites.${f.hid?` Of the ${fmt(f.hid[3])} YC companies it lists, about ${f.hid[1].toFixed(0)} should have failed by now, going by their batches${f.hid[5]>=10?' and its other YC picks':''}. ${fmt(f.hid[0])} ${f.hid[0]===1?'has':'have'}${f.hid[2]<0.01?` (odds of a gap this large by chance: ${odds(f.hid[2])})`:''}.`:''}${f.gone&&f.gone[0]?` Archived copies show ${fmt(f.gone[0])} companies it has since removed${f.gone[1]?`; of the ${fmt(f.gone[1])} we could check, ${fmt(f.gone[2])} have dead sites`:''}.`:''}</p>`}
+function trkNote(f){const t=f.trk??1,l=f.nl?`Its website lists another ${plural(f.nl,'company','companies')} we know only from there. ${f.nl===1?'It doesn\'t':'They don\'t'} count, because ${LISTED_WHY}.`:'';
+  return t>=.9?l:`${l} Only ${Math.round(t*100)}% of its companies are tracked by a source that records shutdowns (YC or Crunchbase). Failures among the rest can go unrecorded, so each company is only compared with companies tracked the same way.`}
+function caseFile(f){
+  const m=M(f),ranked=m[2]!=null&&f.n>=D.meta.min_portfolio,dead=f.dead.filter(d=>st.mode==='b'||D.companies[d[0]][9]==='closed');
+  const rows=dead.slice(0,80).map(([ci,y,s])=>{const c=D.companies[ci];return `<tr><td class="nm">${esc(c[0])}${c[2]?`<div class="sub">${esc(c[2])}</div>`:''}</td><td>${esc(c[1]||'')}</td><td class="n">${y?esc(y):''}</td><td>${esc(STAGES[s]||s)}</td><td class="n">${money(c[3])}</td><td>${howWeKnow(c)}</td></tr>`}).join('');
+  const pgRows=f.pgdead.slice(0,60).map(ci=>{const c=D.companies[ci];return `<tr><td>${esc(c[0])}</td><td>${howWeKnow(c)}</td></tr>`}).join('');
+  const wins=f.wins.slice(0,15).map(i=>esc(D.companies[i][0])).join(', ');
+  const shame=f.shame.map(i=>{const b=D.blowups[i];return `<li><a href="${esc((b.sources||[])[0]||'#')}" rel="noopener">${esc(b.company)}</a>, ${esc(b.collapsed||'')}. ${esc(b.summary||'')}</li>`}).join('');
+  const head=`<h3 class="serif">${esc(f.name)}</h3><p class="sub"><span class="dot" style="background:var(--${f.reg})"></span>${esc(TYPES[f.type]||f.type)}${f.country?', '+esc(f.country):''}, invests most in ${esc(REG[f.reg])}${f.y?(f.y[0]===f.y[1]?`, deals in ${f.y[0]}`:`, deals from ${f.y[0]} to ${f.y[1]}`):''}${f.funds?`, ${plural(f.funds[0],'fund','funds')} in SEC filings${f.funds[1]?` since ${esc(f.funds[1])}`:''}`:''}. Sources: ${srcNames(f.src)}.</p>`;
+  if(!ranked)return `<div class="case">${head}<dl class="ckpi">${kp('Companies on record',fmt(f.n),'with a public record of the investment')}${f.pg?kp('On its website',fmt(f.pg[0]),`${fmt(f.pg[2])} of ${fmt(f.pg[1])} checked are dead`):''}${f.hid?kp('Failed YC companies listed',fmt(f.hid[0]),`about ${f.hid[1].toFixed(0)} expected`):''}</dl><p class="big">${esc(whyNot(f))}</p>${siteFindings(f)}${pgRows?`<h4>Failed but still on its website</h4><div class="scroll"><table class="stack"><thead><tr><th>Company</th><th>How we know</th></tr></thead><tbody>${pgRows}</tbody></table></div>`:''}</div>`;
+  const x=f.x;
+  return `<div class="case">${head}
+  <dl class="ckpi">${kp('Failure ratio',esc(m[2].toFixed(2)),`90% interval ${m[3].toFixed(2)} to ${m[4].toFixed(2)}`)}${kp('Failed',fmt(m[0]),`of ${fmt(f.n)}; ${m[1].toFixed(1)} expected`)}${kp('Chance worse than peers',esc(pct(m[5])),'')}${x&&x[2]!=null?kp('Exits vs. peers',esc(x[2].toFixed(2)),`${fmt(x[0])} exits, ${x[1].toFixed(0)} expected`):''}${kp('Raised by failed companies',esc(money(f.cap[st.mode==='r'?0:1])),'all investors combined')}</dl>
+  <div class="pics">${peerHist(f)}${deathYears(dead)}</div>
+  ${f.n<=150?`<div class="vs">${unitRows([['Companies',f.n,'',fmt(f.n)],['Failed',m[0],'f',fmt(m[0])],['Expected',m[1],'e',m[1].toFixed(1)]])}</div>`:''}<p class="big">${f.n>150?`${fmt(m[0])} of ${fmt(f.n)} portfolio companies failed, against ${m[1].toFixed(1)} expected. `:''}${f.nwins?`${plural(f.nwins,'company was','companies were')} acquired or went public.`:'No exits on record.'} ${trkNote(f)}</p>${siteFindings(f)}
+  <div class="cols2"><div class="scroll"><h4>Failed companies</h4><table class="stack"><thead><tr><th>Company</th><th>Country</th><th class="n">Entered</th><th>Stage</th><th class="n">Raised</th><th>How we know</th></tr></thead><tbody>${rows||'<tr><td colspan="6">No recorded failures.</td></tr>'}</tbody></table>${dead.length>80?`<p class="sub">Showing the 80 that raised the most, of ${fmt(dead.length)}.</p>`:''}</div>
+  <div>${shame?`<h4>Failures since 2016</h4><ul>${shame}</ul>`:''}<h4>Exits</h4><p>${wins?wins+(f.nwins>15?`, and ${fmt(f.nwins-15)} more`:''):'None recorded.'}</p>${pgRows?`<h4>Failed but still on its website</h4><table class="stack"><tbody>${pgRows}</tbody></table>`:''}</div></div></div>`}
+function dirCase(r){const[name,type,country,n,nt,src,nl,nf,fy]=r;
+  return `<div class="case"><h3 class="serif">${esc(name)}</h3><p class="sub">${esc(TYPES[type]||type||'Investor')}${country?', '+esc(country):''}. Sources: ${srcNames(src)}.</p>
+  <dl class="ckpi">${kp('Companies on record',fmt(n),`${fmt(nt)} tracked by a source that records shutdowns`)}${nl?kp('Listed on its website',fmt(nl),'not counted, since firms prune their pages'):''}${nf?kp('Funds in SEC filings',fmt(nf),fy?`first in ${esc(fy)}`:''):''}</dl>
+  <p class="big">Not ranked. Ranking needs at least ${D.meta.min_portfolio} companies with a public record of the investment.${nf&&!n?' Its SEC filings name the fund manager but not the companies the fund backs, so none of its deals are on record yet.':''}${nl?` Its website lists ${fmt(nl)} companies, but those don't count, because ${LISTED_WHY}.`:''}</p></div>`}
+function openHtml(h,hash){$('#dlg-body').innerHTML=h;const d=$('#dlg');if(!d.open)d.showModal();d.scrollTop=0;if(hash)try{history.replaceState(null,'','#'+hash)}catch(e){}}
+function openFirm(i){const f=D.firms[i];if(f)openHtml(caseFile(f),'firm-'+f.id.slice(2))}
+function openDir(i){const r=D.directory[i];if(r)openHtml(dirCase(r))}
+
+let hidShown=10,listedShown=10,goneShown=10;
+function renderHidden(){const all=D.firms.filter(f=>f.hid&&f.hid[1]>=3),rows=all.filter(f=>f.hid[2]<0.05).sort((a,b)=>a.hid[2]-b.hid[2]||(b.hid[1]-b.hid[0])-(a.hid[1]-a.hid[0]));
+  $('#hid-note').textContent=`${fmt(rows.length)} of ${fmt(all.length)} firms list fewer failed companies than chance would allow (p < 0.05). The other ${fmt(all.length-rows.length)} are in line with their batches.`;
+  $('#hid-more').hidden=hidShown>=rows.length;
+  $('#hid-table tbody').innerHTML=rows.slice(0,hidShown).map(f=>{const[o,e,p,n]=f.hid;return `<tr class="row" data-i="${byId[f.id]}" tabindex="0"><td><span class="dot" style="background:var(--${f.reg})"></span><span class="nm">${esc(f.name)}</span></td><td class="n">${fmt(n)}</td><td class="n">${e.toFixed(0)}</td><td class="n">${fmt(o)}</td><td class="n">${fmt(Math.max(0,Math.round(e-o)))}</td><td class="n">${odds(p)}</td></tr>`}).join('')||'<tr><td colspan="6" class="status">No firm lists enough YC companies on its website yet.</td></tr>';
+  const g=D.firms.filter(f=>f.gone&&f.gone[1]>=10&&f.pg&&f.pg[1]).sort((a,b)=>(b.gone[2]/b.gone[1]-b.pg[2]/b.pg[1])-(a.gone[2]/a.gone[1]-a.pg[2]/a.pg[1]));
+  $('#gone-card').hidden=!g.length;$('#gone-more').hidden=goneShown>=g.length;
+  $('#gone-table tbody').innerHTML=g.slice(0,goneShown).map(f=>{const a=f.gone[2]/f.gone[1];return `<tr class="row" data-i="${byId[f.id]}" tabindex="0"><td><span class="dot" style="background:var(--${f.reg})"></span><span class="nm">${esc(f.name)}</span></td><td class="n">${fmt(f.gone[0])}</td><td class="n">${fmt(f.gone[1])}</td><td class="n">${fmt(f.gone[2])}</td><td class="n" style="text-align:left"><span class="track"><i style="width:${(a*100).toFixed(1)}%"></i></span>${Math.round(100*a)}%</td><td class="n">${Math.round(100*f.pg[2]/f.pg[1])}%</td></tr>`}).join('');
+  const t=rows[0];$('#hide-point').innerHTML=t?`<div><h4><button class="linkbtn" data-i="${byId[t.id]}" type="button">${esc(t.name)}</button><span>${fmt(t.hid[3])} YC companies on its portfolio page</span></h4>${unitRows([['Should have failed',t.hid[1],'e',t.hid[1].toFixed(0)],['Have failed',t.hid[0],'f',fmt(t.hid[0])]])}<p class="cap">Going by YC's published status for each batch.</p></div>`:''}
+// lower end of the 95% Wilson interval: ranks a firm by the share of dead it surely has
+function wilsonLo(k,n){const z=1.96,p=k/n,d=1+z*z/n;return (p+z*z/(2*n)-z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n)))/d}
+function listedRows(){const g=st.type==='all'?null:GROUPS[st.type];return D.firms.filter(f=>f.pg&&f.pg[1]>=20&&(!g||g.includes(f.type))).sort((a,b)=>wilsonLo(b.pg[2],b.pg[1])-wilsonLo(a.pg[2],a.pg[1])||b.pg[2]-a.pg[2])}
+function renderListed(){const rows=listedRows();
+  $('#listed-s').textContent=`${fmt(rows.length)} ${COHORT[st.type]} with 20 or more listed companies we could check, sorted by the low end of the 95% interval for share dead. Not adjusted for company age.`;
+  $('#listed-table tbody').innerHTML=rows.slice(0,listedShown).map(f=>{const a=f.pg[2]/f.pg[1];return `<tr class="row" data-i="${byId[f.id]}" tabindex="0"><td><span class="dot" style="background:var(--${f.reg})"></span><span class="nm">${esc(f.name)}</span></td><td class="n">${fmt(f.pg[0])}</td><td class="n">${fmt(f.pg[1])}</td><td class="n">${fmt(f.pg[2])}</td><td class="n" style="text-align:left"><span class="track"><i style="width:${(a*100).toFixed(1)}%"></i></span>${Math.round(100*a)}%</td><td>${f.pgdead.slice(0,3).map(i=>{const c=D.companies[i],e=evidence(c);return `${esc(c[0])} <span class="sub">(${e?esc(e.why.toLowerCase()):c[6]==='yc'?'inactive in YC\'s register':'reported closed'})</span>`}).join(', ')}</td></tr>`}).join('')||'<tr><td colspan="6" class="status">No firm in this view lists enough companies we could check.</td></tr>';
+  $('#listed-more').hidden=listedShown>=rows.length}
+function renderGrave(){const top=D.graveyard.slice(0,24),sum=D.graveyard.reduce((s,g)=>s+(D.companies[g[0]][3]||0),0);
+  $('#grave-point').textContent=`Companies sources report as closed, by money raised. The top ${fmt(D.graveyard.length)} raised ${money(sum)}.`;
+  $('#grave-chart').innerHTML=columns(top,{val:g=>D.companies[g[0]][3]||0,show:v=>money(v),color:g=>`var(--${regOf(D.companies[g[0]][1])})`,small:()=>false,label:g=>D.companies[g[0]][0],idx:g=>'c'+g[0],h:220});
+  $('#grave tbody').innerHTML=D.graveyard.slice(0,st.grave).map(([ci,fs])=>{const c=D.companies[ci];return `<tr><td class="nm">${esc(c[0])}</td><td>${esc(c[1]||'')}</td><td>${esc(c[2]||'')}</td><td class="n">${money(c[3])}</td><td>${fs.length?fs.map(i=>`<button class="linkbtn" data-i="${i}" type="button">${esc(D.firms[i].name)}</button>`).join(', '):'<span class="sub">No investors on record</span>'}</td></tr>`}).join('');
+  $('#grave-more').hidden=st.grave>=D.graveyard.length}
+function renderBlow(){const b=D.blowups.slice().sort((a,c)=>(c.collapsed||0)-(a.collapsed||0)||(c.raised_usd||0)-(a.raised_usd||0)),sum=b.reduce((s,x)=>s+(+x.raised_usd||0),0);
+  if(b.length)$('#blow-point').textContent=`The round data ends in 2015, so these are added by hand: ${fmt(b.length)} so far, ${money(sum)} raised. Each investor links to a source.`;
+  $('#blow tbody').innerHTML=b.slice(0,st.blow).map(x=>`<tr><td><span class="nm">${esc(x.company)}</span><div class="sub">${esc(x.country||'')}${x.founded?`, founded ${esc(x.founded)}`:''}</div></td><td class="n">${esc(x.collapsed||'')}</td><td>${esc(OUTCOME[x.outcome]||x.outcome||'')}</td><td class="n">${money(x.raised_usd)}${x.peak_valuation_usd?`<div class="sub">peak value ${money(x.peak_valuation_usd)}</div>`:''}</td><td style="min-width:300px">${esc(x.summary||'')}${x.note?`<div class="sub">${esc(x.note)}</div>`:''}<div class="sub">Sources: ${(x.sources||[]).map(u=>{let h=u;try{h=new URL(u).hostname.replace(/^www\./,'')}catch(e){}return `<a href="${esc(u)}" rel="noopener">${esc(h)}</a>`}).join(', ')}</div></td><td style="min-width:180px">${x.investors.map(([n,i,u])=>`${i!=null?`<button class="linkbtn" data-i="${i}" type="button">${esc(n)}</button>`:esc(n)}${u?` <a class="sub" href="${esc(u)}" rel="noopener">source</a>`:''}`).join(', ')}</td></tr>`).join('')||'<tr><td colspan="6" class="status">The curated list is still being compiled.</td></tr>';
+  $('#blow-more').hidden=st.blow>=b.length;$('#blow-more').textContent=`Show ${fmt(Math.min(10,b.length-st.blow))} more of ${fmt(b.length-st.blow)}`}
+
+function renderData(){const m=D.meta,t=m.totals,w=m.web||{verdicts:{}},src=m.sources,conn=src.filter(s=>!KNOWN.has(s.id)),open=src.filter(s=>FAMILIES[2][1].includes(s.id)),pf=srcOf('portfolios');
+  const li=(a,b)=>`<li><span>${a}</span><b>${b}</b></li>`;
+  $('#stations').innerHTML=[
+    `<div class="st"><h3 class="serif">Collect</h3><ul>${li('Open datasets',fmt(open.length))}${li('Companies in SEC Form D filings',fmt(srcOf('sec_form_d').companies||0))}${li('Advisers in SEC Form ADV',fmt(srcOf('sec_adv').firms||0))}${li('Firm portfolio pages read',fmt(pf.firms||0))}${li('Firms imported directly',fmt(conn.length))}</ul></div>`,
+    `<div class="st"><h3 class="serif">Check</h3><ul>${li('Company websites checked',fmt(w.checked))}${li('Dead',fmt(w.verdicts.dead||0))}${li('Redirected or acquired',fmt((w.verdicts.moved||0)+(w.verdicts.acquired||0)))}${li('Exits marked on firm pages',fmt(pf.outcomes||0))}${li('Acquisitions found in SEC filings',fmt(srcOf('sec_acquisitions').outcomes||0))}</ul></div>`,
+    `<div class="st"><h3 class="serif">Resolve</h3><ul class="merge"><li><span>Gaingels Ventures LLC<br>Gaingels Management LLC<br>Gaingels</span><b>Gaingels</b></li><li><span>Blast<br>Blast.club</span><b>Blast</b></li><li><span>webvan.com<br>crunchbase /organization/webvan</span><b>Webvan</b></li></ul></div>`,
+    `<div class="st hub"><h3 class="serif">The graph</h3><ul>${li('Investors',fmt(t.firms))}${li('Companies',fmt(t.companies))}${li('Investments',fmt(t.investments))}${li('Outcomes',fmt(t.outcomes))}${li('Funds',fmt(t.funds))}</ul></div>`].join('');
+  const ids=m.ids||{};$('#ids').innerHTML=Object.keys(ids).length?`<span class="sub" style="border:0;padding:2px 0">Look up by:</span>`+Object.entries(ids).map(([k,v])=>`<span>${esc(IDNAME[k]||k)} <b>${fmt(v)}</b></span>`).join(''):'';
+  const row=s=>`<tr><td>${s.url&&/^https?:/.test(s.url)?`<a href="${esc(s.url)}" rel="noopener">${esc(s.name)}</a>`:esc(s.name)}</td><td class="n" style="text-align:left">${esc(s.as_of||'live')}</td><td class="n">${fmt(s.firms)}</td><td class="n">${fmt(s.companies)}</td><td class="n">${fmt(s.investments)}</td><td class="n">${fmt(s.outcomes)}</td><td class="sub">${esc(s.license||'')}</td></tr>`;
+  const sum=k=>conn.reduce((a,s)=>a+(s[k]||0),0);
+  $('#sources tbody').innerHTML=FAMILIES.map(([name,ids])=>{const rs=ids.map(srcOf).filter(s=>s.id);return rs.length?`<tr class="fam"><td colspan="7">${esc(name)}</td></tr>`+rs.map(row).join(''):''}).join('')
+    +(conn.length?`<tr class="fam"><td colspan="7">Imported directly from firms</td></tr><tr><td>Portfolio lists from ${fmt(conn.length)} firms' websites and feeds</td><td class="n" style="text-align:left">live</td><td class="n">${fmt(conn.length)}</td><td class="n">${fmt(sum('companies'))}</td><td class="n">${fmt(sum('investments'))}</td><td class="n">${fmt(sum('outcomes'))}</td><td class="sub">Each firm's public website</td></tr>`:'');
+  $('#conn').innerHTML=conn.length?`<details><summary>The ${fmt(conn.length)} firms we import directly</summary><p class="sub">${conn.map(s=>`${esc(s.name.replace(/ (portfolio|companies|alumni portfolio|featured startups|portfolio companies)$/,''))} (${fmt(s.companies)})`).join(', ')}</p></details>`:''}
+
+function renderMethod(){const m=D.meta,t=m.totals,cm=Object.entries(m.country_multipliers.reported).sort((a,b)=>a[1]-b[1]),w=m.web||{verdicts:{}};
+  const c=cohort('venture').filter(f=>M(f)[1]>0),small=by('ratio',c.filter(f=>f.n<=40))[0],big=c.filter(f=>f.n>=300).sort((a,b)=>M(b)[0]/M(b)[1]-M(a)[0]/M(a)[1])[0];
+  const wrow=f=>{const x=M(f);return `<tr class="row" data-i="${byId[f.id]}" tabindex="0"><td class="nm">${esc(f.name)}</td><td class="n">${fmt(f.n)}</td><td class="n">${fmt(x[0])}</td><td class="n">${x[1].toFixed(1)}</td><td class="n">${(x[0]/x[1]).toFixed(2)}</td><td class="n"><b>${x[2].toFixed(2)}</b></td><td class="n">${x[3].toFixed(2)} to ${x[4].toFixed(2)}</td></tr>`};
+  const work=[small,big].filter(Boolean);
+  const facts=[
+    ['Controls for','Stage, year and country. Not sector, since choosing sectors is part of picking.'],
+    ['Country records',cm.length?`Recorded failures run from ${cm[0][1]}× the average in ${esc(cm[0][0])} to ${cm[cm.length-1][1]}× in ${esc(cm[cm.length-1][0])}, after stage and year. Expected failures are scaled to match.`:''],
+    ['Exits beat dead sites',`A redirect to another company, a reported acquisition or IPO, an exit label on the firm's own page, or an SEC filing that names a buyer (${fmt(srcOf('sec_acquisitions').outcomes||0)} found).`],
+    ['Portfolio pages','A company seen only on a firm\'s current page doesn\'t count. One on an archived copy does.'],
+    ['Board seats',`${fmt(srcOf('sec_form_d').investments||0)} investments come from Form D directors who also appear on a fund manager's filings.`],
+    ['Two counts','"Our checks + sources" uses our website checks and reported shutdowns. "Sources only" uses reported shutdowns. Firms are compared within the same count.'],
+    ['Shrinkage',`Empirical-Bayes prior fitted on ${fmt(m.fit_pool)} investors with 10 or more companies (strength ${m.alpha.reported}).`],
+    ['Not measured','Returns. A firm near the top can still return its funds many times over. Fire-sale acquisitions count as exits.'],
+    ['Skipped','Sites that block bots, or whose robots.txt asks AI agents to stay out.'],
+    ['Updates','Firm pages and YC weekly, SEC data and Wikidata monthly, every company website at least monthly. A build only goes live if its tests pass.']].filter(x=>x[1]);
+  $('#method-body').innerHTML=`
+  <div class="mblk"><h3 class="serif">Worked example</h3><p class="card-s">Expected: the failure rate of all deals at the same stage, in the same year and country, added up over the firm's companies.</p>
+    <div class="card" style="margin-top:12px"><div class="scroll"><table><thead><tr><th>Firm</th><th class="n">Companies</th><th class="n">Failed</th><th class="n">Expected</th><th class="n">Failed ÷ expected</th><th class="n">Failure ratio</th><th class="n">90% interval</th></tr></thead><tbody>${work.map(wrow).join('')}</tbody></table></div></div></div>
+  <div class="mblk"><h3 class="serif">Website verdicts</h3><p class="card-s">${w.checked?`${fmt(w.checked)} sites checked: ${['dead','alive','moved','acquired','repurposed','unknown'].filter(k=>w.verdicts[k]).map(k=>`${fmt(w.verdicts[k])} ${VERDICT[k]}`).join(', ')}. Real examples:`:''}</p>
+    <div class="gallery">${gallery()}</div></div>
+  <div class="mblk"><h3 class="serif">Rules</h3><dl class="facts">${facts.map(([a,b])=>`<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl></div>`;
+  $('#foot').textContent=`Built ${longDate(m.built_at)} from ${fmt(t.investments)} investments, ${fmt(t.firms)} investors and ${fmt(t.companies)} companies. Includes the Crunchbase December 2015 export (CC BY-NC 4.0) and Wikidata (CC0). Code, data and corrections at github.com/pvarshh/vc-index. Not investment advice.`}
+const KINDS=[['dns','Domain gone'],['parked','Parked domain'],['placeholder','Hosting placeholder'],['shutdown','Shutdown notice'],['unreachable','No response'],['moved','Redirect, counted as an exit']];
+const KRX={shutdown:/[^.!?]*\b(shut(ting)? down|closed (its|our) doors|winding down|ceased operations)[^.!?]*[.!?]?/i,placeholder:/([Ss]ite [Nn]ot [Ff]ound|[Nn]ot published|[Nn]o such app|[Oo]rigin DNS error)( · [A-Z]\w+(?: [A-Z]\w+)?)?/};
+// one real case per kind: the best-funded startup-sized company where a dataset's
+// report agrees with what we found, so no example is a site we may have misread
+function gallery(){const best={};
+  for(const c of D.companies){if(!c[11]||!c[3]||c[3]>2e8)continue;let i=c[11].indexOf(':'),k=c[11].slice(0,i),ev=c[11].slice(i+1).trim();
+    if(c[10]==='moved'){if(c[9]!=='acquired')continue;k='moved';ev=c[11]}else if(c[10]!=='dead'||c[9]!=='closed')continue;
+    if(!KINDS.some(x=>x[0]===k)||(KRX[k]&&!KRX[k].test(ev)))continue;
+    if(!best[k]||c[3]>best[k][0][3])best[k]=[c,ev]}
+  return KINDS.filter(([k])=>best[k]).map(([k,l])=>{const[c,ev]=best[k],mt=KRX[k]?ev.match(KRX[k]):null;let q=(mt?mt[0]:ev).trim().replace(/^…/,'');if(q.length>130)q=q.slice(0,128)+'…';
+    return `<figure><figcaption>${esc(l)}</figcaption><b>${esc(c[0])}</b><small>${esc(c[7]||'')}${c[3]?`, raised ${money(c[3])}`:''}</small>${KRX[k]?`<q>${esc(q[0].toUpperCase()+q.slice(1))}</q>`:`<p class="ev">${esc(q[0].toUpperCase()+q.slice(1))}</p>`}</figure>`}).join('')}
+
+function renderAll(){$$('#types button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===st.type));$$('#modes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===st.mode));$$('#metric button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===st.metric));
+  renderTop();renderBig();drawPlot();renderTally();renderLedger();renderListed();save()}
+
+const tip=$('#tip');
+function showTip(html,x,y){tip.innerHTML=html;tip.style.opacity=1;const w=tip.offsetWidth;tip.style.left=Math.max(8,Math.min(x+14,innerWidth-w-8))+'px';tip.style.top=Math.max(8,y-tip.offsetHeight-10)+'px'}
+function firmTip(f){const m=M(f);if(m[2]==null||f.n<st.min)return `<b>${esc(f.name)}</b>${f.pg?`${fmt(f.pg[2])} of ${fmt(f.pg[1])} companies on its website have dead sites`:''}`;return `<b>Failure ratio ${m[2].toFixed(2)}</b>${esc(f.name)}<br>${fmt(m[0])} of ${fmt(f.n)} failed, ${m[1].toFixed(1)} expected${f.x&&f.x[2]!=null?`<br>${fmt(f.x[0])} exits, ${f.x[1].toFixed(0)} expected`:''}`}
+function colTip(el){const i=el.dataset.i;if(i[0]==='c'){const c=D.companies[+i.slice(1)];return `<b>${money(c[3])}</b>${esc(c[0])}<br>${esc(c[1]||'')} ${esc(c[2]||'')}`}return firmTip(D.firms[+i])}
+
+let hits=[],hi=-1;
+function search(raw){const q=raw.trim().toLowerCase();hits=[];hi=-1;if(q.length<2)return;
+  const score=n=>{n=n.toLowerCase();return n===q?0:n.startsWith(q)?1:n.includes(' '+q)?2:n.includes(q)?3:9};
+  const fs=[];D.firms.forEach((f,i)=>{const s=score(f.name);if(s<9)fs.push([s,-f.n,i])});
+  const ds=[];D.directory.forEach((r,i)=>{const s=score(r[0]);if(s<9)ds.push([s,-((r[3]||0)+(r[6]||0)+(r[7]||0)),i])});
+  const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1];
+  hits=[...fs.sort(cmp).slice(0,8).map(a=>({k:'f',i:a[2]})),...ds.sort(cmp).slice(0,6).map(a=>({k:'d',i:a[2]}))]}
+function renderHits(){const ul=$('#q-list'),q=$('#q').value.trim();if(q.length<2){ul.hidden=true;$('#q').setAttribute('aria-expanded','false');return}
+  let h='',grp='';
+  hits.forEach((x,j)=>{const g=x.k==='f'?'Investors with a profile':'Other investors';if(g!==grp){grp=g;h+=`<li class="grp" role="presentation">${g}</li>`}
+    if(x.k==='f'){const f=D.firms[x.i],m=M(f),r=m[2]!=null&&f.n>=D.meta.min_portfolio;h+=`<li role="option" id="hit-${j}" data-j="${j}" aria-selected="${j===hi}"><b>${esc(f.name)}</b><small>${r?`Failure ratio ${m[2].toFixed(2)}, ${fmt(m[0])} of ${fmt(f.n)} failed`:`${plural(f.n,'company','companies')} on record`}${f.pg?`; ${fmt(f.pg[2])} of ${fmt(f.pg[1])} listed sites dead`:''}</small></li>`}
+    else{const r=D.directory[x.i];h+=`<li role="option" id="hit-${j}" data-j="${j}" aria-selected="${j===hi}"><b>${esc(r[0])}</b><small>${esc(dirLine(r))}</small></li>`}});
+  ul.innerHTML=h||`<li class="grp" role="presentation">No investor matches "${esc(q)}".</li>`;ul.hidden=false;$('#q').setAttribute('aria-expanded','true');
+  if(hi>=0){$('#q').setAttribute('aria-activedescendant','hit-'+hi);$('#hit-'+hi)?.scrollIntoView({block:'nearest'})}else $('#q').removeAttribute('aria-activedescendant')}
+function pick(j){const x=hits[j];if(!x)return;$('#q-list').hidden=true;$('#q').setAttribute('aria-expanded','false');x.k==='f'?openFirm(x.i):openDir(x.i)}
+
+function bind(){
+  $('#types').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.type=b.dataset.t;st.shown=25;listedShown=10;renderAll()}});
+  $('#modes').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.mode=b.dataset.m;renderAll()}});
+  $('#metric').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.metric=b.dataset.k;renderAll()}});
+  $('#f-min').value=st.min;$('#f-min').addEventListener('change',e=>{st.min=+e.target.value;st.shown=25;renderAll()});
+  $('#big-set').value=st.set;$('#big-set').addEventListener('change',e=>{st.set=e.target.value;renderBig();save()});
+  $('#big-tbl').addEventListener('click',()=>{st.tbl=!st.tbl;renderBig()});
+  $('#pin').addEventListener('change',e=>{const f=D.firms.find(x=>x.name===e.target.value);if(f&&!pins.includes(f.id)){pins.push(f.id);renderBig()}e.target.value=''});
+  $('#pins').addEventListener('click',e=>{const b=e.target.closest('[data-unpin]');if(b){pins=pins.filter(x=>x!==b.dataset.unpin);renderBig()}});
+  $('#f-dir').value=st.dir;$('#f-dir').addEventListener('change',e=>{st.dir=e.target.value;st.shown=25;renderLedger();save()});
+  $('#f-sort').value=st.sort;$('#f-sort').addEventListener('change',e=>{st.sort=e.target.value;st.shown=25;renderLedger();save()});
+  $('#f-country').addEventListener('change',e=>{st.country=e.target.value;st.shown=25;renderLedger()});
+  let tq;$('#f-q').addEventListener('input',e=>{clearTimeout(tq);tq=setTimeout(()=>{st.q=e.target.value;st.shown=25;renderLedger()},120)});
+  $('#more').addEventListener('click',()=>{st.shown+=25;renderLedger()});
+  $('#grave-more').addEventListener('click',()=>{st.grave+=15;renderGrave()});
+  $('#blow-more').addEventListener('click',()=>{st.blow+=10;renderBlow()});
+  $('#listed-more').addEventListener('click',()=>{listedShown+=15;renderListed()});
+  $('#hid-more').addEventListener('click',()=>{hidShown+=15;renderHidden()});
+  $('#gone-more').addEventListener('click',()=>{goneShown+=15;renderHidden()});
+  let ts;$('#q').addEventListener('input',e=>{clearTimeout(ts);ts=setTimeout(()=>{search(e.target.value);renderHits()},80)});
+  $('#q').addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){if(!hits.length)return;e.preventDefault();hi=(hi+(e.key==='ArrowDown'?1:-1)+hits.length)%hits.length;renderHits()}else if(e.key==='Enter'){e.preventDefault();clearTimeout(ts);search(e.target.value);if(hits.length)pick(Math.max(0,hi))}else if(e.key==='Escape'){$('#q-list').hidden=true;$('#q').setAttribute('aria-expanded','false')}});
+  $('#q').addEventListener('focus',()=>{if($('#q').value.trim().length>=2)renderHits()});
+  $('#q-list').addEventListener('mousedown',e=>{const li=e.target.closest('[data-j]');if(li){e.preventDefault();pick(+li.dataset.j)}});
+  document.addEventListener('click',e=>{if(!e.target.closest('.find'))$('#q-list').hidden=true});
+  document.body.addEventListener('click',e=>{const d=e.target.closest('[data-d]');if(d){openDir(+d.dataset.d);return}const t=e.target.closest('.col,tr.row,.linkbtn');if(!t)return;const i=t.dataset.i;if(i==null||i[0]==='c')return;openFirm(+i)});
+  document.body.addEventListener('keydown',e=>{const tr=e.target.closest('tr.row');if(tr&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openFirm(+tr.dataset.i)}});
+  document.body.addEventListener('pointermove',e=>{const c=e.target.closest('.col');if(c)showTip(colTip(c),e.clientX,e.clientY)});
+  document.body.addEventListener('pointerout',e=>{if(e.target.closest('.col'))tip.style.opacity=0});
+  document.body.addEventListener('focusin',e=>{const c=e.target.closest('.col');if(c){const r=c.getBoundingClientRect();showTip(colTip(c),r.left,r.top+40)}});
+  document.body.addEventListener('focusout',()=>tip.style.opacity=0);
+  $('#plot').addEventListener('pointermove',e=>{const p=nearest(e);if(p)showTip(firmTip(p.f),e.clientX,e.clientY);else tip.style.opacity=0});
+  $('#plot').addEventListener('pointerleave',()=>tip.style.opacity=0);
+  $('#plot').addEventListener('click',e=>{const p=nearest(e);if(p)openFirm(byId[p.f.id])});
+  $('#dlg-x').addEventListener('click',()=>$('#dlg').close());
+  $('#dlg').addEventListener('click',e=>{if(e.target.id==='dlg')$('#dlg').close()});
+  $('#dlg').addEventListener('close',()=>{if(location.hash.startsWith('#firm-'))try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}});
+  const ro=new ResizeObserver(()=>drawPlot());ro.observe($('#fig'));
+  addEventListener('hashchange',route)}
+function route(){const h=location.hash.slice(1);if(h.startsWith('firm-')){const i=D.firms.findIndex(f=>f.id==='f_'+h.slice(5));if(i>=0)openFirm(i)}else if(h&&document.getElementById(h))document.getElementById(h).scrollIntoView()}
+
+async function load(){const res=await fetch('data/vcindex.json',{cache:'no-cache'});if(!res.ok)throw new Error(`data/vcindex.json returned ${res.status}`);
+  const rd=res.body.getReader(),chunks=[];let got=0;for(;;){const{done,value}=await rd.read();if(done)break;chunks.push(value);got+=value.length;$('#lede').textContent=`Loading data (${(got/1048576).toFixed(1)} MB)…`}
+  const buf=new Uint8Array(got);let o=0;for(const c of chunks){buf.set(c,o);o+=c.length}return JSON.parse(new TextDecoder().decode(buf))}
+load().then(d=>{D=d;D.meta.sources.forEach(s=>SRC[s.id]=s);D.firms.forEach((f,i)=>byId[f.id]=i);
+  $('#f-country').insertAdjacentHTML('beforeend',[...new Set(D.firms.filter(f=>f.n>=10&&f.country).map(f=>f.country))].sort().map(c=>`<option>${esc(c)}</option>`).join(''));
+  $('#firmlist').innerHTML=D.firms.filter(f=>f.n>=10).map(f=>`<option value="${esc(f.name)}">`).join('');
+  legend();bind();renderGrave();renderBlow();renderData();renderMethod();renderHidden();renderAll();route();
+}).catch(e=>{$('#lede').textContent=`The data didn't load: ${e.message}. Build it with python3 -m vcindex.export and serve the site folder over HTTP.`});
+}
+</script>
+</body>
+</html>
