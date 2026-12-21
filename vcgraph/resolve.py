@@ -197,6 +197,41 @@ def _link_stems(uf: UnionFind, firms: dict[str, dict], portfolio: dict[str, set[
     return links
 
 
+def _link_advisers(uf: UnionFind, firms: dict[str, dict]) -> int:
+    """A registered adviser's legal name is often the firm's brand plus its role
+    ('Accel Management Co. L.L.C', 'Sequoia Capital Operations, LLC'), and its
+    filed website a social page, so nothing else joins it to the firm. Join each
+    adviser record (one with a CRD number) to the firm whose own name is the brand
+    alone, when exactly one firm has that name and their home countries agree."""
+    def home(n: str) -> str | None:
+        c = firms[n].get("country")
+        return None if c in _OFFSHORE else c
+    brand: dict[str, set[str]] = defaultdict(set)
+    for n, r in firms.items():
+        if not (r.get("ids") or {}).get("sec_crd"):
+            brand[firm_strict_key(r.get("name") or "")].add(uf.find(n))
+    countries: dict[str, set[str]] = defaultdict(set)
+    for n in firms:
+        if home(n):
+            countries[uf.find(n)].add(home(n))
+    links = 0
+    for n, r in firms.items():
+        if not (r.get("ids") or {}).get("sec_crd"):
+            continue
+        key = firm_strict_key(r.get("name") or "")
+        targets = {uf.find(t) for t in brand.get(key, ())} - {uf.find(n)}
+        if len(key.replace(" ", "")) < MIN_STEM or len(targets) != 1:
+            continue
+        t = targets.pop()
+        if home(n) and countries[t] and home(n) not in countries[t]:
+            continue
+        merged = countries[uf.find(n)] | countries[t]
+        uf.union(t, n)
+        countries[uf.find(t)] = merged
+        links += 1
+    return links
+
+
 def _homonyms(nodes: list[str], firms: dict[str, dict],
               portfolio: dict[str, set[str]] | None = None) -> list[list[str]]:
     """Split firms sharing a name into the different firms it names: records whose
@@ -452,6 +487,7 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
                     stats["firm_links_name"] += 1
         stats["firm_homonyms_kept_apart"] += len(groups) - 1
 
+    stats["firm_links_adviser"] = _link_advisers(fuf, firms)
     stats["firm_links_stem"] = _link_stems(fuf, firms, portfolio)
 
     fclusters: dict[str, list[str]] = defaultdict(list)

@@ -7,10 +7,11 @@ from collections import Counter
 from vcgraph.classify import classify
 from vcgraph.connectors.portfolios import (clean_names, duplicate_sites, entry_year, good_name,
                                            plausible_exits, portfolio_path)
-from vcgraph.connectors.sec_form_d import submission_rows
+from vcgraph.connectors.sec_form_d import _Fund, _families, invests, submission_rows
 from vcgraph.firstseen import Register
-from vcgraph.normalize import display_name, fix_mojibake
-from vcgraph.resolve import _homonyms
+from vcgraph.normalize import display_name, firm_strict_key, fix_mojibake
+from vcgraph.resolve import UnionFind, _homonyms, _link_advisers
+from vcgraph.staticapi import lookup_key, lookup_shard
 
 
 class DisplayNameTests(unittest.TestCase):
@@ -145,7 +146,10 @@ FILE NUMBER:\t\t021-608825
         undated = {"firm_key": "a16z", "company_key": "undated.com"}
         old = {"firm_key": "a16z", "company_key": "old.com", "date": "2019-05-01"}
         r = Register(path, "2026-12-28")
-        r.update("a16z", base + [new, undated, old])
+        r.update("a16z", base + [new, undated, old,
+                                 {"firm_key": "newfirm", "company_key": "x.com"}])
+        self.assertEqual(r.mark("a16z", {"firm_key": "newfirm", "company_key": "x.com"})["firm_key"], "newfirm")
+        self.assertNotIn("round_key", r.mark("a16z", {"firm_key": "newfirm", "company_key": "x.com"}))
         self.assertEqual(r.mark("a16z", new), {**new, "round_key": "listed:new"})
         self.assertEqual(r.mark("a16z", undated)["date"], "2026-12-28")
         self.assertEqual(r.mark("a16z", old), old)            # an old deal newly shown
@@ -158,9 +162,86 @@ FILE NUMBER:\t\t021-608825
         r = Register(path, "2026-12-21")
         r.update("f", base)
         surge = [{"firm_key": "f", "company_key": f"x{i}"} for i in range(80)]
+        r.today = "2026-12-28"
         r.update("f", base + surge)
         self.assertEqual(r.mark("f", surge[0]), surge[0])
+
+    def test_one_firms_page_growing_at_once_is_a_redesign(self):
+        import pathlib, tempfile
+        path = pathlib.Path(tempfile.mkdtemp()) / "first_seen.json"
+        now = {"round_key": "listed:now"}
+        base = [{"firm_key": k, "company_key": f"c{i}", **now}
+                for k in ("big", "small") for i in range(400 if k == "big" else 20)]
+        r = Register(path, "2026-12-21")
+        r.update("portfolios", base)
+        r.today = "2026-12-28"
+        grew = [{"firm_key": "small", "company_key": f"n{i}", **now} for i in range(15)]
+        one = {"firm_key": "big", "company_key": "new.com", **now}
+        r.update("portfolios", base + grew + [one])
+        self.assertEqual(r.data["portfolios"]["pairs"]["small|n0"], "base")
+        self.assertEqual(r.data["portfolios"]["pairs"]["big|new.com"], "2026-12-28")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FirmIdentityTests(unittest.TestCase):
+    """One manager's funds, advisers and names end up as one investor."""
+
+    @staticmethod
+    def fund(*people):
+        f = _Fund()
+        f.people = {"p:" + p for p in people}
+        return f
+
+    def test_fund_families_with_the_same_partners_are_one_firm(self):
+        funds = {"1": self.fund("peterfenton", "ericvishria"), "2": self.fund("peterfenton", "ericvishria"),
+                 "3": self.fund("peterfenton", "ericvishria"), "4": self.fund("someoneelse")}
+        links = {"1": ("stem:benchmarkcapitalpartners", "family"), "2": ("stem:benchmarkfounders", "family"),
+                 "3": ("stem:benchmarkpartners", "family"), "4": ("stem:benchmarkelectric", "family")}
+        firms = {"stem:benchmarkcapitalpartners": {"name": "Benchmark Capital Partners"},
+                 "stem:benchmarkfounders": {"name": "Benchmark Founders'"},
+                 "stem:benchmarkpartners": {"name": "Benchmark Partners"},
+                 "stem:benchmarkelectric": {"name": "Benchmark Electric"}}
+        canon = _families(funds, links, firms, set())
+        self.assertEqual({canon[k] for k in ("stem:benchmarkcapitalpartners", "stem:benchmarkfounders",
+                                             "stem:benchmarkpartners")}, {"stem:benchmarkpartners"})
+        self.assertNotIn("stem:benchmarkelectric", canon)  # no partner in common
+
+    def test_two_registered_advisers_stay_apart(self):
+        funds = {"1": self.fund("ann", "bob"), "2": self.fund("ann", "bob")}
+        links = {"1": ("crd:1", "adv"), "2": ("crd:2", "adv")}
+        firms = {"crd:1": {"name": "Accel"}, "crd:2": {"name": "Accel London"}}
+        self.assertEqual(_families(funds, links, firms, set()), {})
+
+    def test_adviser_roles_that_invest(self):
+        self.assertTrue(invests("MANAGING MEMBER"))
+        self.assertTrue(invests("VICE PRESIDENT AND DIRECTOR"))
+        self.assertTrue(invests("MANAGING MEMBER, CHIEF COMPLIANCE OFFICER"))
+        self.assertFalse(invests("CHIEF FINANCIAL OFFICER"))
+        self.assertFalse(invests("TREASURER, SECRETARY AND DIRECTOR"))
+        self.assertFalse(invests("SENIOR VICE PRESIDENT, CHIEF COMPLIANCE OFFICER"))
+
+    def test_adviser_legal_names_reduce_to_the_brand(self):
+        self.assertEqual(firm_strict_key("Accel Management Co. L.L.C"), "accel")
+        self.assertEqual(firm_strict_key("Sequoia Capital Operations, LLC"), "sequoia capital")
+        self.assertEqual(firm_strict_key("Greylock Management Corporation"), "greylock")
+
+    def test_adviser_joins_the_firm_named_for_its_brand(self):
+        firms = {"a": {"name": "Accel", "country": "USA"},
+                 "b": {"name": "Accel Management Co. L.L.C", "country": "USA", "ids": {"sec_crd": "331435"}},
+                 "c": {"name": "Signal Capital", "country": "GBR"},
+                 "d": {"name": "Signal Capital Management, LLC", "country": "USA", "ids": {"sec_crd": "9"}}}
+        uf = UnionFind()
+        self.assertEqual(_link_advisers(uf, firms), 1)
+        self.assertEqual(uf.find("a"), uf.find("b"))
+        self.assertNotEqual(uf.find("c"), uf.find("d"))  # same brand, another country
+
+
+class StaticApiTests(unittest.TestCase):
+    def test_lookup_shard_is_stable_and_case_blind(self):
+        k = lookup_key("domain", "Webvan.com")
+        self.assertEqual(k, "domain:webvan.com")
+        self.assertEqual(lookup_shard(k), lookup_shard("domain:webvan.com"))
+        self.assertRegex(lookup_shard(k), r"^[0-9a-f]{3}$")

@@ -12,7 +12,7 @@ are released under CC BY 4.0: cite "VC Index".
 
 **Left out of the download.** These sources' terms forbid passing their data on (no
 redistribution, personal use only, or permission first): `crunchbase2013`, `500global`, `ef`, `plugandplay`, `sequoia`, `accel`.
-The released database omits their rows; the index on the website still uses them,
+The released database and the static API (`/api/v1/` on the site) omit their rows; the index on the website still uses them,
 showing only the statistics derived from them.
 
 Facts about companies and investors were read from public pages and filings. If you

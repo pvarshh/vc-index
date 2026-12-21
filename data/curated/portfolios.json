@@ -652,7 +652,10 @@
   "firm": "Redpoint Ventures",
   "website": "https://redpoint.com",
   "country": "USA",
-  "type": "vc"
+  "type": "vc",
+  "portfolio": [
+   "https://www.redpoint.com/companies/"
+  ]
  },
  {
   "firm": "Battery Ventures",
@@ -880,7 +883,10 @@
   "firm": "Union Square Ventures",
   "website": "https://usv.com",
   "country": "USA",
-  "type": "vc"
+  "type": "vc",
+  "portfolio": [
+   "https://www.usv.com/portfolio"
+  ]
  },
  {
   "firm": "True Ventures",
@@ -922,7 +928,10 @@
   "firm": "Index Ventures",
   "website": "https://indexventures.com",
   "country": "USA",
-  "type": "vc"
+  "type": "vc",
+  "portfolio": [
+   "https://www.indexventures.com/companies/"
+  ]
  },
  {
   "firm": "Benchmark",
@@ -1054,7 +1063,10 @@
   "firm": "Founders Fund",
   "website": "https://foundersfund.com",
   "country": "USA",
-  "type": "vc"
+  "type": "vc",
+  "portfolio": [
+   "https://foundersfund.com/portfolio/"
+  ]
  },
  {
   "firm": "Altimeter",
@@ -2428,5 +2440,32 @@
   "country": "USA",
   "type": "accelerator",
   "stage": "seed"
+ },
+ {
+  "firm": "Andreessen Horowitz",
+  "website": "https://a16z.com",
+  "country": "USA",
+  "type": "vc",
+  "portfolio": [
+   "https://a16z.com/portfolio/"
+  ]
+ },
+ {
+  "firm": "GV",
+  "website": "https://www.gv.com",
+  "country": "USA",
+  "type": "corporate_vc",
+  "portfolio": [
+   "https://www.gv.com/portfolio"
+  ]
+ },
+ {
+  "firm": "New Enterprise Associates",
+  "website": "https://www.nea.com",
+  "country": "USA",
+  "type": "vc",
+  "portfolio": [
+   "https://www.nea.com/portfolio"
+  ]
  }
 ]

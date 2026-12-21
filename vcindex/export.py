@@ -270,9 +270,12 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     # one row per company and day with all its investors; no investor in more than two rows
     groups: dict[tuple[str, str], list] = {}
     per_firm: Counter = Counter()
+    # deals from sources whose terms forbid passing them on are not listed one by one
+    from vcgraph.pipeline import NOT_REDISTRIBUTED
+    hidden = ",".join("?" * len(NOT_REDISTRIBUTED))
     for d, fid, cid, src, amt in db.execute(
             f"SELECT date, firm_id, company_id, source, round_amount_usd FROM investment WHERE {dated} "
-            "ORDER BY date DESC LIMIT 2000", (today,)):
+            f"AND source NOT IN ({hidden}) ORDER BY date DESC LIMIT 2000", (today, *NOT_REDISTRIBUTED)):
         # startup investors a reader would know from somewhere besides SEC filings
         f = firms.get(fid) or {}
         if fid not in f_index or f.get("type") not in NEWEST_TYPES or \

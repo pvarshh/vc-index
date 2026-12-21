@@ -53,14 +53,17 @@ def firm_stem(name: str) -> tuple[str, frozenset[str], list[str], bool]:
             bool(m) or any(w in _ROLE_WORDS for w in words))
 
 
-_LEGAL_WORDS = frozenset("llc lp llp lllp inc ltd limited co corp company sarl gmbh ag sa bv plc pte pty kg".split())
-_MGMT_WORDS = frozenset("management managers manager advisors advisers advisor adviser gp the of and".split())
+_LEGAL_WORDS = frozenset("""llc lp llp lllp inc incorporated ltd limited co corp corporation company sarl
+gmbh ag sa bv plc pte pty kg""".split())
+_MGMT_WORDS = frozenset("""management managers manager advisors advisers advisor adviser gp operations
+the of and""".split())
 
 
 def firm_strict_key(name: str) -> str:
     """A firm name without legal and management words, brand words by kind:
     'Longitude Capital Management Co., LLC' and 'Longitude Capital' -> 'longitude capital'."""
     s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"\b([a-z])\.(?=[a-z]\b|[a-z]\.)", r"\1", s)  # 'l.l.c' -> 'llc'
     words = re.findall(r"[a-z0-9]+", s.replace("&", " "))
     return " ".join(_BRAND_CLASS.get(w, w) for i, w in enumerate(words)
                     if w not in _LEGAL_WORDS and w not in _MGMT_WORDS

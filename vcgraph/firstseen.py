@@ -9,16 +9,18 @@ every listing source, the day each (firm, company) pair first showed up, and
 counted, dated one (round_key "listed:new").
 
 Tracked: the generic portfolio crawl (its "listed:now" rows) and the
-single-firm connectors (a16z, Accel, Sequoia, ...). The first time a source is
-seen, everything it lists is the baseline: not new. A run that adds more than
-MAX_NEW_SHARE of a source's listings at once is a parser change or a redesign
-of the firm's site, not a wave of investments: those join the baseline too.
+single-firm connectors (a16z, Accel, Sequoia, ...). The first time a source or
+a firm is read, everything listed is the baseline: not new, and so is all of the
+first day's reading. A run that adds more than MAX_NEW_SHARE of a source's or a
+firm's listings at once is a parser change or a redesign of the firm's site,
+not a wave of investments: those join the baseline too.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+from collections import Counter
 from pathlib import Path
 
 from .records import ROOT
@@ -27,6 +29,7 @@ PATH = ROOT / "data" / "first_seen.json"
 BASE = "base"
 MAX_NEW_SHARE = 0.25
 MIN_SURGE = 50          # fewer new listings than this in one run are never a surge
+MIN_FIRM_SURGE = 10     # nor fewer than this for one firm
 OWN_DATE_DAYS = 365     # a firm's own date for the deal, if no older than this before we saw it
 
 
@@ -60,11 +63,21 @@ class Register:
             return
         seen = entry["pairs"]
         fresh = pairs - seen.keys()
+        if not fresh:
+            return
+        held = Counter(p.split("|", 1)[0] for p in seen)
+        added = Counter(p.split("|", 1)[0] for p in fresh)
         surge = len(fresh) >= MIN_SURGE and len(fresh) > MAX_NEW_SHARE * max(1, len(seen))
+        firm_surge = {f for f, n in added.items()
+                      if held[f] and n >= MIN_FIRM_SURGE and n > MAX_NEW_SHARE * held[f]}
+        first_day = entry["since"] >= self.today
         for p in fresh:
-            seen[p] = BASE if surge else self.today
+            f = p.split("|", 1)[0]
+            seen[p] = BASE if (first_day or surge or not held[f] or f in firm_surge) else self.today
         if surge:
             self.stats[f"{source}: listings added at once, kept as baseline"] = len(fresh)
+        if firm_surge:
+            self.stats[f"{source}: firms whose listing grew at once, kept as baseline"] = len(firm_surge)
 
     def mark(self, source: str, row: dict) -> dict:
         """The row as a counted new listing if it first appeared after the baseline."""

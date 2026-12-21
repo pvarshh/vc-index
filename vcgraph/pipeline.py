@@ -40,6 +40,7 @@ files at once.
 from __future__ import annotations
 
 import contextlib
+from collections import defaultdict
 import datetime as dt
 import gzip
 import json
@@ -529,6 +530,13 @@ def publish(run: "Run | None" = None, database: bool = False) -> str:
         return 'publishing is off: data/publish.json lacks "pages": true'
     remote = _git("remote", "get-url", "origin")
     who = ("-c", f"user.name={_git('config', 'user.name')}", "-c", f"user.email={_git('config', 'user.email')}")
+    notes = []
+    try:  # the API as static files beside the site; on failure the last build stays
+        from .staticapi import build as build_api
+        api = build_api()
+        notes.append(f"API: {api['firms']} firms, {api['companies']} companies")
+    except Exception as e:  # noqa: BLE001 - publish the site regardless
+        notes.append(f"API not rebuilt: {e!r}"[:200])
     cred = ("-c", "credential.helper=", "-c", f"credential.helper=!{_gh()} auth git-credential")
     with tempfile.TemporaryDirectory() as t:
         with held("graph", wait=True):
@@ -539,7 +547,7 @@ def publish(run: "Run | None" = None, database: bool = False) -> str:
         _git(*who, "commit", "-q", "-m", f"Site build {_now()}", cwd=Path(t))
         # one commit, replaced each night: old builds don't pile up in the repository
         _git(*cred, "push", "-q", "--force", remote, "gh-pages", cwd=Path(t))
-    notes = ["site pushed to gh-pages"]
+    notes.insert(0, "site pushed to gh-pages")
     state = run.state if run else _load(STATE)
     last = (state.get("db_release") or "")[:10]
     if database or not last or (dt.date.today() - dt.date.fromisoformat(last)).days >= cfg.get("release_days", 7):
@@ -558,8 +566,27 @@ def release_copy(dest: Path, src: Path | None = None) -> None:
         shutil.copyfile(src or DATA / "vcgraph.sqlite", dest)
     db = sqlite3.connect(dest)
     q = ",".join("?" * len(NOT_REDISTRIBUTED))
+    restate = [r[0] for r in db.execute(f"SELECT company_id FROM company_status WHERE source IN ({q})",
+                                        NOT_REDISTRIBUTED)]
     for t in ("investment", "outcome", "firm_ref", "company_ref", "fund", "company_status", "source"):
         db.execute(f"DELETE FROM {t} WHERE {'id' if t == 'source' else 'source'} IN ({q})", NOT_REDISTRIBUTED)
+    # a status that rested on a left-out source: pick it again from the outcomes that remain
+    from .resolve import resolve_status
+    rows = []
+    for i in range(0, len(restate), 900):
+        part = restate[i:i + 900]
+        outs: dict[str, list[dict]] = defaultdict(list)
+        for cid, src, status, basis, as_of, date in db.execute(
+                f"SELECT company_id, source, status, basis, as_of, date FROM outcome "
+                f"WHERE company_id IN ({','.join('?' * len(part))})", part):
+            outs[cid].append({"source": src, "status": status, "basis": basis, "as_of": as_of or "",
+                              "date": date})
+        for cid, o in outs.items():
+            best = resolve_status(o)
+            rep = resolve_status([x for x in o if x["basis"] == "reported"])
+            rows.append((cid, best["status"], best["basis"], best["as_of"], best.get("date"),
+                         best["source"], rep["status"] if rep else None))
+    db.executemany("INSERT OR REPLACE INTO company_status VALUES (?,?,?,?,?,?,?)", rows)
     db.execute("DELETE FROM company WHERE id NOT IN (SELECT company_id FROM company_ref) "
                "AND id NOT IN (SELECT company_id FROM investment) AND id NOT IN (SELECT company_id FROM outcome)")
     db.execute("DELETE FROM firm WHERE id NOT IN (SELECT firm_id FROM firm_ref) "

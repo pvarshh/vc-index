@@ -6,13 +6,20 @@ Two things in one repo:
   investors, the companies they backed, their funds, and how those companies
   turned out, behind one API that translates between everyone's identifiers. Each data source is a connector that emits typed records; a
   resolver merges them across sources into `data/vcgraph.sqlite`; a read-only
-  JSON API serves it.
+  JSON API serves it, and a static copy of that API is published beside the site.
 - **vcindex** — the VC Index, built on that graph: how each investor's
   portfolio companies fared against its peers' (closures and exits), adjusted
   for stage, year and country, with the uncertainty shown. A static site
   (`site/`) presents it.
 
 **Live:** https://pvarshh.github.io/vc-index/, rebuilt nightly.
+**API:** https://pvarshh.github.io/vc-index/api/v1/meta.json, the same answers as
+`vcgraph/api.py` written out as static JSON each night (no server, no key):
+`firms.json` lists every investor; `firms/{id[2:4]}.json` and
+`companies/{id[2:5]}.json` hold each firm and each company with an investor,
+keyed by id; `lookup/{sha1("scheme:value")[:3]}.json` maps outside identifiers
+(`domain:stripe.com`, `sec_cik:...`, `crunchbase:...`) to graph ids; `index.json`
+is the index. Lists are rows under the file's `fields`.
 **Database:** the whole graph as one SQLite file, from the
 [data-latest release](https://github.com/pvarshh/vc-index/releases/tag/data-latest)
 (gunzip it, then `sqlite3 vcgraph.sqlite` or `python3 -m vcgraph.api`), replaced
@@ -64,10 +71,21 @@ project collects itself:
   filing within five years before to two years after the company's) makes that
   firm an investor. Directors often give the company's address instead, so a
   match by name alone also counts (`formd:board_name`) when the name is on 40
-  boards or fewer; checked against firms' own portfolio pages, these show up
-  there as often as address matches do. Platform officers on more than 60
-  boards and issuers that are themselves vehicles (SPVs, syndicates, funds) are
-  left out. Filings since the latest quarterly data set are read nightly from
+  boards or fewer and is not an executive officer of four or more companies
+  (several people share it). Firms whose fund filings name only a general
+  partner entity are matched through Form ADV instead (`formd:board_adv`): the
+  owners and officers each venture adviser lists on Schedule A and B, with the
+  year each took the role, partners and managing members only (not finance,
+  compliance or legal officers), for advisers whose private funds are mostly
+  venture funds, and not people named only on buyout funds. A seat counts within
+  the years the person was at the firm and after its first venture fund. Of the
+  seats at companies that appear on any firm's portfolio page, the firm's own
+  page lists 59% of address matches, 61% of name matches and 56% of Form ADV
+  matches (2026-12-21). Platform officers on more than 60 boards and issuers
+  that are themselves vehicles (SPVs, syndicates, funds, buyout holding
+  companies, REITs) are left out. One manager's fund families
+  ("Benchmark Capital Partners", "Benchmark Founders' Fund") are one firm when
+  their filings name the same partners. Filings since the latest quarterly data set are read nightly from
   EDGAR's daily indexes (`data/raw/sec_form_d/live_d.zip`, same tables).
 - **Acquisitions in SEC filings** (`sec_acquisitions`): for every company the
   graph presumes dead, EDGAR full-text search for "acquisition of <name>",
@@ -104,7 +122,10 @@ domains, and on name stems: names that differ only in legal and role words
 Capital, Equity) or home countries disagree; a stem that is one ordinary word
 joins only names that carry a role word. Two records of one stem whose brand
 words and countries agree also merge when their portfolios share two or more
-companies ("Blast" and "Blast.club"). Company records also merge on
+companies ("Blast" and "Blast.club"). A registered adviser whose legal name is
+the brand plus a role ("Accel Management Co. L.L.C", "Sequoia Capital
+Operations, LLC") joins the one firm named for the brand alone, when the home
+countries agree. Company records also merge on
 distinctive names alone when exactly one of them has a domain.
 
 What we can't see: a company that moved to a new domain without a redirect and
@@ -133,6 +154,7 @@ python3 -m vcgraph all              # fetch + parse every source, then resolve
 python3 -m vcindex.export           # compute the index -> site/data/vcindex.json
 python3 -m http.server -d site 8765 # open http://127.0.0.1:8765
 python3 -m vcgraph.api              # JSON API on http://127.0.0.1:8710/v1/sources
+python3 -m vcgraph.staticapi        # the same API as static files -> site/api/v1/
 python3 -m unittest discover -s tests
 ```
 
@@ -200,6 +222,8 @@ vcgraph/records.py               the record contract: firm, company, investment,
 vcgraph/resolve.py               cross-source matching + outcome reconciliation -> data/vcgraph.sqlite
 vcgraph/classify.py              investor type (VC, corporate VC, accelerator, lender, ...)
 vcgraph/api.py                   read-only JSON API
+vcgraph/staticapi.py             that API as static JSON for GitHub Pages (built at publish)
+vcgraph/firstseen.py             the day each firm-page listing first appeared
 vcindex/index.py, stats.py       mortality ratios, empirical-Bayes shrinkage, funnel limits
 vcindex/export.py                site/data/vcindex.json
 data/curated/                    hand-maintained: sourced collapses, firm aliases, type overrides

@@ -270,18 +270,14 @@ def seeds() -> dict[str, dict]:
             d = registrable(s["website"])
             if d:
                 out[d] = {**s, "domain": d, "curated": True}
-    dedicated: set[str] = set()
+    # Firms with their own connector are crawled too: the connector reads today's
+    # listing, but only this crawl reads the archived copies of the firm's page,
+    # which date its listings and show what it took down.
     for src in staged_sources():
         if src in (SOURCE, "dns_liveness", "curated"):
             continue
         firms = list(read_staging(src, "firm"))
-        weight = Counter(i.get("firm_key") for i in read_staging(src, "investment")) if len(firms) > 3 else Counter()
-        if len(firms) <= 3:  # a per-firm connector already reads this firm's site
-            for f in firms:
-                d = registrable(f.get("website") or (f.get("ids") or {}).get("domain"))
-                if d:
-                    dedicated.add(d)
-            continue
+        weight = Counter(i.get("firm_key") for i in read_staging(src, "investment"))
         for f in firms:
             if f.get("type_hint") in SKIP_TYPES or _PROPERTY.search(f.get("name") or ""):
                 continue
@@ -292,8 +288,6 @@ def seeds() -> dict[str, dict]:
             out[d] = {"firm": f["name"], "website": f.get("website") or f"https://{d}", "domain": d,
                       "country": f.get("country"), "type": f.get("type_hint"), "ids": ids,
                       "weight": weight[f.get("key")]}
-    for d in dedicated:
-        out.pop(d, None)
     return out
 
 
@@ -590,6 +584,11 @@ def crawl_site(seed: dict) -> dict:
                 break
     res["pages"] = best
     res["portfolio_urls"] = [] if res.get("detail_mode") else list(best)
+    if not best and seed.get("curated") and seed.get("portfolio"):
+        # a page drawn by scripts shows a crawler no links, but its archived
+        # copies from before often do: look those up
+        res["portfolio_urls"] = list(seed["portfolio"])[:1]
+        res["live_unreadable"] = True
     return res
 
 

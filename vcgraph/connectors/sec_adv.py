@@ -36,6 +36,9 @@ put in size_usd (the record contract has no field for it).
 Side output for sec_form_d: data/raw/sec_adv/derived/formd_file_numbers.tsv
 maps the Form D file numbers advisers list for their funds (7.B.(1) question
 22) to the adviser, so Form D funds can be linked to their manager by CRD.
+data/raw/sec_adv/derived/adviser_people.tsv lists the individuals each adviser
+names on Schedule A (owners and executive officers) with the year each took the
+role, so sec_form_d can match them to the directors startups name on Form D.
 
 License: public domain (U.S. government work). Same fair-access rules as
 sec_form_d: declared User-Agent via VCGRAPH_USER_AGENT, < 7 requests/second.
@@ -67,6 +70,7 @@ SOURCE = "sec_adv"
 _RAW = RAW_DIR / SOURCE
 _MANIFEST = _RAW / "manifest.json"
 DERIVED_FORMD = _RAW / "derived" / "formd_file_numbers.tsv"
+DERIVED_PEOPLE = _RAW / "derived" / "adviser_people.tsv"
 
 ROSTER_PAGE = ("https://www.sec.gov/data-research/sec-markets-data/"
                "information-about-registered-investment-advisers-exempt-reporting-advisers")
@@ -78,7 +82,7 @@ ARCHIVE_KNOWN = ("https://www.sec.gov/files/adv-filing-data-20111105-20241231-pa
                  "https://www.sec.gov/files/adv-filing-data-20111105-20241231-part2.zip")
 
 TABLES = ("IA_ADV_BASE_A", "ERA_ADV_BASE", "IA_SCHEDULE_D_7B1", "ERA_SCHEDULE_D_7B1",
-          "IA_SCHEDULE_D_7B1A22", "ERA_SCHEDULE_D_7B1A22")
+          "IA_SCHEDULE_D_7B1A22", "ERA_SCHEDULE_D_7B1A22", "IA_SCHEDULE_A_B", "ERA_SCHEDULE_A_B")
 
 
 def _manifest() -> dict[str, Any]:
@@ -777,6 +781,35 @@ def parse() -> dict[str, int]:
         if fc and fn and (fn not in fnmap or fc[1] > fnmap[fn][1]):
             fnmap[fn] = fc
 
+    # pass 5: the people each adviser names as its owners and executive officers
+    # (Schedule A), with the year each took the role: sec_form_d matches them to
+    # the directors that startups name on their own Form D filings
+    people: dict[tuple[str, str], list] = {}  # (crd, person key) -> [name, title, from, last filing]
+    for fid, sched, full, kind, title, acquired in rows(
+            ("IA_SCHEDULE_A_B", "ERA_SCHEDULE_A_B"),
+            ("filingid", "schedule", "fulllegalname", "defei", "titleorstatus", "statusacquired")):
+        fc = filing_crd.get(int(fid)) if fid.isdigit() else None
+        # Schedule A: direct owners and officers; B: owners through other entities
+        # (trustees there hold for someone else)
+        if (not fc or fc[0] not in kept or kind.upper() != "I" or sched.upper() not in ("A", "B")
+                or (sched.upper() == "B" and "TRUSTEE" in title.upper())):
+            continue
+        last, _, rest = full.partition(",")
+        first = (rest.replace(",", " ").split() or [""])[0].strip(".")
+        k = name_key(f"{first} {last}")
+        if len(first) < 2 or len(k) < 6:
+            continue
+        crd, d = fc
+        y = re.search(r"(19|20)\d\d", acquired)
+        since = int(y.group(0)) if y else int(d[:4] or 0)
+        cur = people.get((crd, k))
+        if cur is None:
+            people[(crd, k)] = [smart_title(f"{first} {last.strip()}"), title, since, d]
+        else:
+            cur[2] = min(cur[2], since)
+            if d > cur[3]:
+                cur[1], cur[3] = title, d
+
     with StagingWriter(SOURCE) as w:
         for crd in sorted(kept, key=int):
             w.write(firm_info(crd))
@@ -796,9 +829,16 @@ def parse() -> dict[str, int]:
                      fi["type_hint"], d]
             f.write("\t".join(c.replace("\t", " ") for c in cells) + "\n")
     tmp.replace(DERIVED_FORMD)
+    tmp = DERIVED_PEOPLE.with_name(DERIVED_PEOPLE.name + ".part")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("crd\tperson_key\tname\ttitle\tsince\tlast_filing\n")
+        for (crd, k), (name, title, since, d) in sorted(people.items()):
+            cells = [crd, k, name or "", title, str(since), d]
+            f.write("\t".join(c.replace("\t", " ") for c in cells) + "\n")
+    tmp.replace(DERIVED_PEOPLE)
 
     n_vc = sum(1 for v in funds.values() if v[3] == 0)
     print(f"  funds: {n_vc} venture capital, {len(funds) - n_vc} private equity; "
-          f"{len(fnmap)} Form D file numbers -> {DERIVED_FORMD.relative_to(RAW_DIR.parent.parent)}",
-          flush=True)
+          f"{len(fnmap)} Form D file numbers -> {DERIVED_FORMD.relative_to(RAW_DIR.parent.parent)}; "
+          f"{len(people)} owners and officers -> {DERIVED_PEOPLE.name}", flush=True)
     return counts_out

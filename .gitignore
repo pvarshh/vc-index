@@ -2,6 +2,7 @@
 data/*
 !data/curated/
 site/data/
+site/api/
 *.part
 __pycache__/
 *.pyc
