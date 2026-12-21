@@ -35,7 +35,7 @@ from pathlib import Path
 
 from ..http import read_capped, request, user_agent
 from ..normalize import domain as _norm_domain, name_key
-from ..records import ROOT, StagingWriter, read_staging, staged_sources
+from ..records import NOT_REDISTRIBUTED, ROOT, StagingWriter, read_staging, staged_sources
 from ._portfolio import load_json, mark_fetched, raw_dir, robots_allows, save_json
 from .websites import _PARK_HOSTS
 
@@ -274,8 +274,8 @@ def known_domains() -> tuple[set[str], set[str], dict[str, int]]:
     founded: dict[str, int] = {}
     listed: set[str] = set()
     for src in staged_sources():
-        if src in (SOURCE, "dns_liveness", "websites", "curated"):
-            continue
+        if src in (SOURCE, "dns_liveness", "websites", "sec_acquisitions", "curated") or src in NOT_REDISTRIBUTED:
+            continue  # derived copies, and sources whose records (founding years included) may not pass on
         dom = {}
         for c in read_staging(src, "company"):
             d = registrable(c.get("domain") or (c.get("ids") or {}).get("domain"))
@@ -330,8 +330,32 @@ def registrable(host: str | None) -> str | None:
     return base
 
 
+def _seed_sources(open_only: bool) -> list[str]:
+    """Sources whose firm records seed the crawl: never a derived one, and with
+    open_only, never one whose records may not be passed on (a seed's name,
+    website, country and ids are copied into this source's firm record)."""
+    return [s for s in staged_sources()
+            if s not in (SOURCE, "dns_liveness", "websites", "sec_acquisitions", "curated")
+            and not (open_only and s in NOT_REDISTRIBUTED)]
+
+
+def restricted_seeds(open_seeds: dict[str, dict]) -> set[str]:
+    """Firm domains only a restricted source gives: a site crawled from such a seed
+    before stages nothing now."""
+    out = set()
+    for src in _seed_sources(open_only=False):
+        if src not in NOT_REDISTRIBUTED:
+            continue
+        for f in read_staging(src, "firm"):
+            d = registrable(f.get("website") or (f.get("ids") or {}).get("domain"))
+            if d and d not in open_seeds:
+                out.add(d)
+    return out
+
+
 def seeds() -> dict[str, dict]:
-    """Firm domain -> seed. Curated seeds first, then every staged firm website."""
+    """Firm domain -> seed. Curated seeds first, then every staged firm website from
+    a source whose records may be passed on."""
     out: dict[str, dict] = {}
     if SEEDS_PATH.exists():
         for s in load_json(SEEDS_PATH):
@@ -343,9 +367,7 @@ def seeds() -> dict[str, dict]:
     # which date its listings and show what it took down.
     for d in RESTRICTED_SITES:
         out.pop(d, None)
-    for src in staged_sources():
-        if src in (SOURCE, "dns_liveness", "curated"):
-            continue
+    for src in _seed_sources(open_only=True):
         firms = list(read_staging(src, "firm"))
         weight = Counter(i.get("firm_key") for i in read_staging(src, "investment"))
         for f in firms:
@@ -1261,6 +1283,7 @@ def parse(refresh: bool = False) -> dict:
     sites_dir = raw_dir(SOURCE) / "sites"
     wb_dir = raw_dir(SOURCE) / "wayback"
     all_seeds = seeds()
+    restricted_only = restricted_seeds(all_seeds)
     firm_domains = {d for d, s in all_seeds.items() if s.get("type") not in ("corporate_vc",)} | RESTRICTED_SITES
     year_now = dt.date.today().year
     yc_names: dict[str, str | None] = {}
@@ -1307,6 +1330,9 @@ def parse(refresh: bool = False) -> dict:
                 continue
             if seed_d not in all_seeds and _PROPERTY.search(res.get("firm") or ""):
                 continue  # crawled before property managers were left out
+            if seed_d in restricted_only:
+                dropped["a firm only a restricted source gives"] += 1
+                continue
             if seed_d in dupes:
                 dropped["another firm's page"] += 1
                 continue

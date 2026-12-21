@@ -198,6 +198,9 @@ SEC EDGAR asks automated clients to identify themselves: set
 ```sh
 VCGRAPH_USER_AGENT="Your Name you@example.com" python3 -m vcgraph schedule
 python3 -m vcgraph status           # what the last runs did
+python3 -m vcgraph accept           # after a manual rebuild: test, gate and record the export, then publish
+python3 -m vcgraph accept --reason "why"   # accept an export the gate held back
+python3 -m vcgraph publish          # push the recorded export (add --database to release the database now)
 python3 -m vcgraph unschedule       # remove both agents
 ```
 
@@ -217,17 +220,25 @@ python3 -m vcgraph unschedule       # remove both agents
   the dead share of checked sites moved less than five points; otherwise it is
   held at `data/export_candidate.json`. `python3 -m vcgraph status` says why;
   once you have looked and the swing is explained (a fixed bug, a new source),
-  `python3 -m vcgraph accept` publishes it.
+  `python3 -m vcgraph accept --reason "..."` publishes it. After a manual
+  rebuild (`resolve`, then `python3 -m vcindex.export`), `python3 -m vcgraph
+  accept` runs the tests and the gate on the site's data, records it, and
+  publishes it.
 - **publish**: with `data/publish.json` set to `{"pages": true, "release_days": 7}`,
   every published export is pushed to the `gh-pages` branch of `origin` (one
   commit, replaced each time) for GitHub Pages, and every `release_days` the
   database, less the sources in `NOT_REDISTRIBUTED`, goes to the `data-latest`
   release. Needs the GitHub CLI signed in. `python3 -m vcgraph publish` runs it
-  by hand. One publish runs at a time, and it refuses to push site data that
-  isn't the export `refresh` or `accept` recorded as published. If the static
-  API can't be rebuilt, the site still goes out with the last API build, and
-  the step is reported as failed. A run whose tests fail builds no candidate
-  and deletes any old one, so `accept` has nothing to publish.
+  by hand; `--database` releases the database now. One publish runs at a time.
+  It pushes only `index.html`, `data/vcindex.json` and `api/v1`, and only when
+  the site's data is the export `refresh` or `accept` recorded (its checksum and
+  the graph it was built from), no refresh since then failed or was held back,
+  and the static API built from that graph passes its check (every file parses,
+  the counts in `meta.json` are the files', every redirect and lookup leads to
+  an entry). Otherwise nothing is pushed. The database is also released again
+  whenever the code that decides its contents changes (`release_code` in
+  `vcgraph/pipeline.py`). A run whose tests fail builds no candidate and deletes
+  any old one.
 - **archives**, always running (`python3 -m vcgraph archives`): Wayback and
   Common Crawl lookups at the pace those services allow, archive discovery for
   firm sites whose live page shows no portfolio, and new Wayback captures of
@@ -269,11 +280,27 @@ they drive matching.
 identifier that is unambiguous within each source (a domain used by two
 companies in one source links neither). Companies without a shared identifier
 fall back to normalized name + country under the same rule. Firms also merge
-on normalized name, plus `data/curated/firm_aliases.json`.
+on normalized name, plus `data/curated/firm_aliases.json`; firms listed in
+`data/curated/firm_distinct.json` (Trinity Ventures and Trinity Capital, Matrix
+Partners and Matrix Partners India) never merge, whatever rule would join them.
+Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
+domains, names and sites that a source we may share supplied.
 
 **Outcomes.** A company's status is its earliest reported terminal event (IPO,
 acquisition, closure) across sources; otherwise an inferred "presumed closed"
 unless a later source shows it alive; otherwise its latest "operating" record.
+Later records can set a reported event aside:
+- A closure the company outlived: an equity round or grant dated after the end
+  of the period the closure's date names, or a Form D filed more than a year
+  after it. A loan, a secondary sale or a place on a unicorn list doesn't count:
+  CB Insights listed Greensill four years after its collapse.
+- An acquisition followed by an IPO, by a place on a unicorn list (which drops
+  companies when they're bought), or by rounds in two months more than six
+  months on, from a source that also recorded the company before the deal. This
+  catches announced deals that fell through (Elon Musk's bid for OpenAI),
+  stakes recorded as purchases and spin-outs (Fanatics), while a namesake whose
+  rounds only start years later (another "Slide") leaves the real acquisition
+  standing.
 
 ## The index
 

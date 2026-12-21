@@ -35,7 +35,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .. import dnscheck
 from ..http import read_capped, user_agent
-from ..records import RAW_DIR, StagingWriter, read_staging, staged_sources
+from ..privacy import scrub as _scrub_contacts
+from ..records import NOT_REDISTRIBUTED, RAW_DIR, StagingWriter, read_staging, staged_sources
 from ._portfolio import save_json
 
 SOURCE = "websites"
@@ -413,11 +414,18 @@ solutions global digital media health energy services partners holdings internat
 interactive mobile online games studio studios ventures limited corporation""".split())
 
 
+# derived sources: their domains are copies of other sources' (and an acquisition
+# found in SEC filings is looked for only after these checks)
+_DERIVED = (SOURCE, "dns_liveness", "sec_acquisitions")
+
+
 def _domains() -> dict[str, str | None]:
-    """Company domain -> a name for it (portfolio pages and registers first)."""
+    """Company domain -> a name for it (portfolio pages and registers first). Only
+    sources whose records may be passed on: a domain or name that only a restricted
+    source gives is not checked, and nothing about it is staged."""
     out: dict[str, str | None] = {}
     for s in sorted(staged_sources(), key=lambda s: s != "yc"):
-        if s in (SOURCE, "dns_liveness"):
+        if s in _DERIVED or s in NOT_REDISTRIBUTED:
             continue
         for rec in read_staging(s, "company"):
             d = rec.get("domain") or (rec.get("ids") or {}).get("domain")
@@ -558,14 +566,10 @@ def judge(d: str, r: dict, name: str | None) -> dict:
     return r
 
 
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
-_PHONE = re.compile(r"(?<![\w])\+?\d[\d ().-]{7,}\d(?![\w])")
-
-
 def scrub(text: str) -> str:
     """A quote from a site, without the email addresses and phone numbers in it:
     the graph is shared, and they say nothing about the company's fate."""
-    return _PHONE.sub("[phone]", _EMAIL.sub("[email]", text or ""))
+    return _scrub_contacts(text or "") or ""
 
 
 def parse() -> dict[str, int]:
@@ -573,6 +577,8 @@ def parse() -> dict[str, int]:
     names = _domains() if results else {}
     with StagingWriter(SOURCE) as w:
         for d, r in sorted(results.items()):
+            if d not in names:
+                continue  # checked once, but no source we may pass on gives this domain now
             r = judge(d, r, names.get(d))
             v = r.get("v")
             if v not in ("dead", "acquired", "moved", "alive", "repurposed"):

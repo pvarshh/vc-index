@@ -2,6 +2,9 @@
 
     python3 -m vcgraph.staticapi [out_dir]        (default: site/api)
 
+A build goes to a folder beside out_dir, is checked whole (validate), and only
+then takes out_dir's place.
+
 The answers are those of vcgraph/api.py, written out ahead of time and sharded
 by id, so any client can read them with plain GETs and no server runs:
 
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -231,7 +235,8 @@ def _lookups(db: sqlite3.Connection, out: Path) -> int:
 
 def _redirects(db: sqlite3.Connection, out: Path) -> int:
     """{old id: new id}: an id a client saved that resolution has since merged into
-    another (followed to its end, and only to ids still in the file's graph)."""
+    another (followed to its end). Only to ids this API has a file entry for: every
+    firm, and the companies with an investor (the others are in no shard)."""
     have = {n for n, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     moves: dict[str, str] = {}
     if "id_redirect" in have:
@@ -243,15 +248,17 @@ def _redirects(db: sqlite3.Connection, out: Path) -> int:
             b = moves[b]
         moves[a] = b
     live = {r[0] for t in ("firm", "company") for r in db.execute(f"SELECT id FROM {t}")}
-    moves = {a: b for a, b in moves.items() if b in live and a not in live}
+    served = {r[0] for r in db.execute("SELECT id FROM firm")} | {r[0] for r in db.execute(
+        "SELECT id FROM company c WHERE EXISTS (SELECT 1 FROM investment i WHERE i.company_id = c.id)")}
+    moves = {a: b for a, b in moves.items() if b in served and a not in live}
     _write(out / "redirects.json", {"redirects": dict(sorted(moves.items()))})
     return len(moves)
 
 
-def _index(out: Path) -> int:
+def _index(out: Path, path: Path | None = None) -> int:
     """The VC Index rows: for each investor, its counts over all years and over
     the deals from the recent period on (the site's default), reported basis."""
-    path = ROOT / "site" / "data" / "vcindex.json"
+    path = path or ROOT / "site" / "data" / "vcindex.json"
     if not path.exists():
         return 0
     doc = json.loads(path.read_text())
@@ -274,63 +281,156 @@ def _index(out: Path) -> int:
     return len(firms)
 
 
-def build(out: Path = OUT, src: Path | None = None) -> dict[str, int]:
-    """Write the static API to `out` (replaced whole). Built from a release copy
-    of the graph at `src`, made here when not given."""
+def validate(v1: Path) -> dict[str, int]:
+    """Check a built API folder whole before it goes anywhere: every file parses,
+    every entry is in the shard its id names, the counts in meta.json are the
+    files' counts, and every redirect and lookup points at an id the files hold.
+    Raises ValueError naming the first problem."""
+    def bad(msg: str):
+        raise ValueError(f"API check failed: {msg}")
+    meta_path = v1 / "meta.json"
+    if not meta_path.exists():
+        bad("no meta.json")
+    counts = json.loads(meta_path.read_text())["counts"]
+    firms, companies, refs = set(), set(), set()
+    keys = 0
+    for p in sorted(v1.rglob("*.json")):
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError as e:
+            bad(f"{p.relative_to(v1)} doesn't parse: {e}")
+        part = p.parent.name
+        if part == "firms":
+            for k in doc["firms"]:
+                if k[2:4] != p.stem:
+                    bad(f"{k} is in firms/{p.name}")
+            firms |= doc["firms"].keys()
+        elif part == "companies":
+            for k in doc["companies"]:
+                if k[2:5] != p.stem:
+                    bad(f"{k} is in companies/{p.name}")
+            companies |= doc["companies"].keys()
+        elif part == "lookup":
+            for k, v in doc.items():
+                if lookup_shard(k) != p.stem:
+                    bad(f"key {k!r} is in lookup/{p.name}")
+                refs.update(i for _, i in v)
+            keys += len(doc)
+    redirects = json.loads((v1 / "redirects.json").read_text())["redirects"]
+    listing = json.loads((v1 / "firms.json").read_text())["firms"]
+    have = {"firms": len(firms), "companies": len(companies), "lookup_keys": keys,
+            "redirects": len(redirects)}
+    for k, n in have.items():
+        if counts.get(k) != n:
+            bad(f"meta.json says {counts.get(k)} {k}, the files hold {n}")
+    if len(listing) != len(firms) or {r[0] for r in listing} != firms:
+        bad(f"firms.json lists {len(listing)} firms, the shards hold {len(firms)}")
+    ids = firms | companies
+    if refs - ids:
+        bad(f"{len(refs - ids)} lookup ids are in no shard, e.g. {sorted(refs - ids)[0]}")
+    gone = {b for b in redirects.values() if b not in ids} | (redirects.keys() & ids)
+    if gone:
+        bad(f"{len(gone)} redirects lead nowhere or from a live id, e.g. {sorted(gone)[0]}")
+    index = v1 / "index.json"
+    if counts.get("index_firms") and (not index.exists()
+                                      or len(json.loads(index.read_text())["firms"]) != counts["index_firms"]):
+        bad("index.json doesn't hold meta.json's index_firms")
+    return have
+
+
+def install(new: Path, out: Path) -> None:
+    """Put a built API folder in `out`'s place: two renames on one file system, so
+    `out` is never half written (at worst briefly absent)."""
+    old = out.with_name(f".{out.name}.old-{os.getpid()}")
+    shutil.rmtree(old, ignore_errors=True)
+    if out.exists():
+        out.rename(old)
+    new.rename(out)
+    shutil.rmtree(old, ignore_errors=True)
+    for leftover in (out.with_name(out.name + ".part"), out.with_name(out.name + ".old")):
+        shutil.rmtree(leftover, ignore_errors=True)  # an older build's way of swapping
+
+
+def build(out: Path = OUT, src: Path | None = None, index: Path | None = None) -> dict[str, int]:
+    """Write the static API to `out` (replaced whole, only once the new build passes
+    `validate`). Built from a release copy of the graph at `src`, made here when not
+    given; index.json from the export at `index` (default site/data/vcindex.json)."""
     from .pipeline import NOT_REDISTRIBUTED, release_copy
     t0 = time.time()
-    with tempfile.TemporaryDirectory(dir=ROOT / "data") as t:
-        db_path = src
-        if db_path is None:
-            db_path = Path(t) / "release.sqlite"
-            release_copy(db_path)
-        stage = Path(t) / "api" / VERSION
-        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        db.row_factory = sqlite3.Row
-        counts = {"firms": _firms(db, stage), "companies": _companies(db, stage)}
-        db.row_factory = None
-        counts["lookup_keys"] = _lookups(db, stage)
-        counts["redirects"] = _redirects(db, stage)
-        db.row_factory = sqlite3.Row
-        _write(stage / "sources.json", {"sources": _rows(db.execute("SELECT * FROM source ORDER BY investments DESC"))})
-        listing = [list(r) for r in db.execute(
-            """SELECT f.id, f.name, f.type, f.country, COUNT(DISTINCT i.company_id) AS n
-               FROM firm f LEFT JOIN investment i ON i.firm_id = f.id GROUP BY f.id ORDER BY n DESC, f.name""")]
-        _write(stage / "firms.json", {"fields": ["id", "name", "type", "country", "companies"], "firms": listing})
-        built = dict(db.execute("SELECT k, v FROM meta").fetchall())
-        db.close()
-        counts["index_firms"] = _index(stage)
-        _write(stage / "meta.json", {
-            "built_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "graph_built_at": built.get("built_at"),
-            "counts": counts,
-            "omits_sources": list(NOT_REDISTRIBUTED),
-            "license": "Each record keeps its source; see each source's license in sources.json. "
-                       "Includes Crunchbase's 2015 export (CC BY-NC 4.0): non-commercial use only.",
-            "shards": {
-                "firms": "firms/{id[2:4]}.json, keyed by firm id",
-                "companies": "companies/{id[2:5]}.json, keyed by company id (companies with an investor)",
-                "lookup": "lookup/{sha1(key)[:3]}.json, key = (scheme + ':' + value).lower() as Python "
-                          "lowercases (Unicode too); values with whitespace aren't keys; "
-                          "values are [kind, id], kind f (firm) or c (company)",
-                "redirects": "redirects.json: {old id: new id} for ids merged into another since they "
-                             "were issued; look an id up here when its shard lacks it",
-            },
-            "fields": FIELD_DOCS,
-        })
-        tmp_out = out.with_name(out.name + ".part")
-        shutil.rmtree(tmp_out, ignore_errors=True)
-        shutil.copytree(Path(t) / "api", tmp_out)
-        old = out.with_name(out.name + ".old")
-        shutil.rmtree(old, ignore_errors=True)
-        if out.exists():
-            out.rename(old)
-        tmp_out.rename(out)
-        shutil.rmtree(old, ignore_errors=True)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # staged beside `out`, so putting it in place is a rename
+    root = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.build-"))
+    try:
+        stage = root / VERSION
+        if src is not None:
+            counts = _build(stage, src, index, NOT_REDISTRIBUTED)
+        else:
+            with tempfile.TemporaryDirectory(dir=ROOT / "data") as t:
+                db_path = Path(t) / "release.sqlite"
+                release_copy(db_path)
+                counts = _build(stage, db_path, index, NOT_REDISTRIBUTED)
+        validate(stage)
+        install(root, out)
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
     counts["seconds"] = round(time.time() - t0)
     counts["bytes"] = sum(p.stat().st_size for p in out.rglob("*.json"))
     return counts
 
 
+def _build(stage: Path, db_path: Path, index: Path | None, omits) -> dict[str, int]:
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    counts = {"firms": _firms(db, stage), "companies": _companies(db, stage)}
+    db.row_factory = None
+    counts["lookup_keys"] = _lookups(db, stage)
+    counts["redirects"] = _redirects(db, stage)
+    db.row_factory = sqlite3.Row
+    _write(stage / "sources.json", {"sources": _rows(db.execute("SELECT * FROM source ORDER BY investments DESC"))})
+    listing = [list(r) for r in db.execute(
+        """SELECT f.id, f.name, f.type, f.country, COUNT(DISTINCT i.company_id) AS n
+           FROM firm f LEFT JOIN investment i ON i.firm_id = f.id GROUP BY f.id ORDER BY n DESC, f.name""")]
+    _write(stage / "firms.json", {"fields": ["id", "name", "type", "country", "companies"], "firms": listing})
+    built = dict(db.execute("SELECT k, v FROM meta").fetchall())
+    db.close()
+    counts["index_firms"] = _index(stage, index)
+    _write(stage / "meta.json", {
+        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "graph_built_at": built.get("built_at"),
+        "counts": counts,
+        "omits_sources": list(omits),
+        "license": "Each record keeps its source; see each source's license in sources.json. "
+                   "Includes Crunchbase's 2015 export (CC BY-NC 4.0): non-commercial use only.",
+        "shards": {
+            "firms": "firms/{id[2:4]}.json, keyed by firm id",
+            "companies": "companies/{id[2:5]}.json, keyed by company id (companies with an investor)",
+            "lookup": "lookup/{sha1(key)[:3]}.json, key = (scheme + ':' + value).lower() as Python "
+                      "lowercases (Unicode too); values with whitespace aren't keys; "
+                      "values are [kind, id], kind f (firm) or c (company)",
+            "redirects": "redirects.json: {old id: new id} for ids merged into another since they "
+                         "were issued, each leading to an id in these files; look an id up here when "
+                         "its shard lacks it",
+        },
+        "fields": FIELD_DOCS,
+    })
+    return counts
+
+
+def main(argv: list[str]) -> int:
+    """python3 -m vcgraph.staticapi [out_dir]: one build at a time, never beside a
+    publish (which installs its own build in site/api)."""
+    from .locks import held
+    out = Path(argv[0]) if argv else OUT
+    try:
+        with held("publish", wait=True):
+            print(build(out))
+    except Exception as e:  # noqa: BLE001 - a clean message, and `out` keeps its last build
+        print(f"the API was not built ({type(e).__name__}: {e}); {out} keeps its last build", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    print(build(Path(sys.argv[1]) if len(sys.argv) > 1 else OUT))
+    raise SystemExit(main(sys.argv[1:]))

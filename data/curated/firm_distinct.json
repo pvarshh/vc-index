@@ -1,0 +1,18 @@
+{
+  "_comment": "Firms that share a name stem or a mistaken id but are different firms. 'apart': records named like one entry never merge with records named like another (a record matches the longest entry its name starts with). 'source_names': what a source's bare name means there: India-only funding data says 'Matrix Partners' and 'Sequoia Capital' for the India funds, which are separate firms (now Z47 and Peak XV).",
+  "apart": [
+    ["Trinity Ventures", "Trinity Capital"],
+    ["Matrix Partners", "Matrix Partners India"],
+    ["DST Global", "DST Global Solutions"],
+    ["Illumina Ventures", "Illumina"],
+    ["Sequoia Capital", "Sequoia Capital India"]
+  ],
+  "source_names": {
+    "india_trakin": {
+      "Matrix Partners": "Matrix Partners India",
+      "Matrix Partner": "Matrix Partners India",
+      "Sequoia Capital": "Sequoia Capital India",
+      "Sequoia": "Sequoia Capital India"
+    }
+  }
+}

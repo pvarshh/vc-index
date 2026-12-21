@@ -1,5 +1,7 @@
 """CLI: python -m vcgraph {sources|fetch|parse|resolve|all} [source ...]
-       python -m vcgraph {refresh|archives|schedule|unschedule|status|accept|publish}   (see vcgraph/pipeline.py)"""
+       python -m vcgraph {refresh|archives|schedule|unschedule|status|accept|publish}   (see vcgraph/pipeline.py)
+       python -m vcgraph accept [--reason "why"] [--database]
+       python -m vcgraph publish [--database]"""
 
 from __future__ import annotations
 
@@ -16,11 +18,22 @@ def main(argv: list[str] | None = None) -> int:
                                         "refresh", "archives", "schedule", "unschedule", "status", "accept", "publish"])
     ap.add_argument("only", nargs="*", help="limit to these sources")
     ap.add_argument("--refresh", action="store_true", help="re-download raw data")
+    ap.add_argument("--database", action="store_true",
+                    help="publish/accept: release the database now, not only when due")
+    ap.add_argument("--reason", help="accept: why an export the gate holds back is fine to publish")
     args = ap.parse_args(argv)
 
     if args.command in ("refresh", "archives", "schedule", "unschedule", "status", "accept", "publish"):
         from . import pipeline
-        out = getattr(pipeline, args.command)()
+        kw = {"publish": {"database": args.database},
+              "accept": {"reason": args.reason, "database": args.database}}.get(args.command, {})
+        try:
+            out = getattr(pipeline, args.command)(**kw)
+        except Exception as e:  # noqa: BLE001 - say what went wrong, without a traceback
+            if args.command not in ("publish", "accept"):
+                raise
+            print(pipeline._why(e), file=sys.stderr)
+            return 3
         if isinstance(out, str):
             print(out)
             return 0

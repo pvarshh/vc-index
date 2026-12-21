@@ -94,6 +94,19 @@ class FamilyNameTests(unittest.TestCase):
         self.assertEqual(set(canon.values()), {"stem:redpointomega"})  # the key rule is unchanged
         self.assertEqual(firms["stem:redpointomega"]["name"], "Redpoint Ventures")
 
+    def test_a_renamed_family_keeps_its_old_name_for_the_own_name_rule(self):
+        people = ("geoffyang", "tomasztunguz")
+        funds = {str(i): fund("2010-01-01", people=people) for i in range(6)}
+        links = {"0": ("stem:redpointomega", "family"), "1": ("stem:redpointomega", "family"),
+                 **{str(i): ("stem:redpointventures", "family") for i in range(2, 6)}}
+        firms = {"stem:redpointomega": {"name": "Redpoint Omega"},
+                 "stem:redpointventures": {"name": "Redpoint Ventures"}}
+        before = {k: r["name"] for k, r in firms.items()}
+        canon = _families(funds, links, firms, set())
+        names = m.every_name(firms, canon, before)["stem:redpointomega"]
+        self.assertEqual(names, {"Redpoint Omega", "Redpoint Ventures"})
+        self.assertTrue(_own_name("Redpoint Omega Holdings, Inc.", names))
+
     def test_a_fund_program_does_not_name_the_firm(self):
         funds = {str(i): fund("2010-01-01", people=("billgurley", "petefenton")) for i in range(5)}
         links = {**{str(i): ("stem:benchmarkfounders", "family") for i in range(3)},

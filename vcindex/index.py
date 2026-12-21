@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from vcgraph.normalize import name_key, stage_of
+from vcgraph.records import NOT_REDISTRIBUTED
 
 from . import stats
 
@@ -88,6 +89,10 @@ class Holding:
     removed: bool = False       # on an archived copy of the firm's website, gone today
     site_live: bool = False     # our website check found a live site (not a redirect) on one of its domains
     board: bool = False         # counted only through a Form D board seat
+    # the same first round, from redistributable sources only: what a page may show
+    # beside the company's name (None when only a left-out source dates it)
+    open_year: int | None = None
+    open_stage: str | None = None
 
 
 @dataclass
@@ -157,20 +162,22 @@ def page_sources(db: sqlite3.Connection) -> set[str]:
     return out
 
 
-def tracked_status(outs: list[dict], share: dict[str, float]) -> tuple[str, str | None]:
+def tracked_status(outs: list[dict], share: dict[str, float],
+                   alive: str | None = None) -> tuple[str, str | None]:
     """(status, reported status) from a company's outcomes, counting a reported
     closure only when a source that tracks deaths reports it. A closure only a
     firm's own page or a hand-made list reports stands for nothing; one our website
-    check read on the company's own site is an inferred death."""
+    check read on the company's own site is an inferred death. `alive`: the
+    company's latest sign of life (resolve.sign_of_life), which a closure can't predate."""
     from vcgraph.resolve import resolve_status
     tracked = lambda o: o["source"] == "websites" or _family(o["source"]) in share
     kept = [o for o in outs if not (o["status"] == "closed" and o["basis"] == "reported" and not tracked(o))]
-    best = resolve_status(kept)
+    best = resolve_status(kept, alive)
     s = best["status"] if best else "operating"
     if s == "closed" and _family(best["source"]) not in share:
         s = "presumed_closed"
     rep = resolve_status([o for o in kept if o["basis"] == "reported"
-                          and not (o["status"] == "closed" and _family(o["source"]) not in share)])
+                          and not (o["status"] == "closed" and _family(o["source"]) not in share)], alive)
     return s, rep["status"] if rep else None
 
 
@@ -182,13 +189,21 @@ def _statuses(db: sqlite3.Connection, share: dict[str, float]) -> dict[str, tupl
     for cid, src in db.execute("SELECT company_id, source FROM outcome WHERE status = 'closed' AND basis = 'reported'"):
         closers[cid].add(_family(src))
     redo = {cid for cid, fams in closers.items() if not fams & share.keys()}
+    from vcgraph.resolve import sign_of_life
     outs: dict[str, list[dict]] = defaultdict(list)
-    for cid, src, st, basis, as_of, date in db.execute(
-            "SELECT company_id, source, status, basis, as_of, date FROM outcome"):
+    for cid, src, st, basis, as_of, date, detail in db.execute(
+            "SELECT company_id, source, status, basis, as_of, date, detail FROM outcome"):
         if cid in redo:
-            outs[cid].append({"source": src, "status": st, "basis": basis, "as_of": as_of or "", "date": date})
+            outs[cid].append({"source": src, "status": st, "basis": basis, "as_of": as_of or "",
+                              "date": date, "detail": detail})
+    # the same evidence of later life resolve weighs against a closure
+    acts: dict[str, list[tuple]] = defaultdict(list)
+    for cid, src, date, rkey, rtype in db.execute(
+            "SELECT company_id, source, date, round_key, round_type FROM investment WHERE date IS NOT NULL"):
+        if cid in redo:
+            acts[cid].append((src, date, rkey, rtype))
     for cid, o in outs.items():
-        status[cid] = tracked_status(o, share)
+        status[cid] = tracked_status(o, share, sign_of_life(acts.get(cid, []), o))
     return status
 
 
@@ -218,6 +233,7 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
     # a buyout or growth firm's page lists mature businesses, not startup bets
     no_listings = {fid for (fid,) in db.execute("SELECT id FROM firm WHERE type = 'private_equity'")}
     first: dict[tuple[str, str], tuple] = {}
+    first_open: dict[tuple[str, str], tuple] = {}  # the same, from redistributable sources
     counted_ev: dict[tuple[str, str], set[bool]] = defaultdict(set)  # is each counted row a board seat?
     page_now: set[tuple[str, str]] = set()
     page_then: set[tuple[str, str]] = set()
@@ -239,6 +255,10 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
         cur = first.get((fid, cid))
         if cur is None or key < cur[0]:
             first[(fid, cid)] = (key, date, st)
+        if src not in NOT_REDISTRIBUTED:
+            cur = first_open.get((fid, cid))
+            if cur is None or key < cur[0]:
+                first_open[(fid, cid)] = (key, date, st)
     board_only = {p for p, ev in counted_ev.items() if ev == {True}}
     # a board seat on a re-registered entity ("Klarna Group") of a company the firm
     # already holds ("Klarna") is the old deal again, not a new one
@@ -251,7 +271,10 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
     for (fid, _), cids in twins.items():
         if len(cids) < 2:
             continue
-        keep = min(cids, key=lambda c: ((fid, c) in board_only, first[(fid, c)][1] or "9999", c))
+        # keep a counted holding over one known only from today's page, then a
+        # public round over a board seat, then the earliest
+        keep = min(cids, key=lambda c: (first[(fid, c)][0][0] == 2, (fid, c) in board_only,
+                                        first[(fid, c)][1] or "9999", c))
         drop |= {(fid, c) for c in cids if c != keep and (fid, c) in board_only}
     out: dict[str, list[Holding]] = defaultdict(list)
     for (fid, cid), ((prov, _, _), date, st) in first.items():
@@ -259,10 +282,12 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
             continue
         s, rs = status.get(cid, ("operating", None))
         year = int(date[:4]) if date else None
+        _, odate, ost = first_open.get((fid, cid), (None, None, None))
         out[fid].append(Holding(cid, year, st, s, rs, country.get(cid),
                                 tracked.get(cid, "untracked"), cid in checkable, prov < 2,
                                 (fid, cid) in page_now, (fid, cid) in page_then and (fid, cid) not in page_now,
-                                cid in live, prov < 2 and (fid, cid) in board_only))
+                                cid in live, prov < 2 and (fid, cid) in board_only,
+                                int(odate[:4]) if odate else None, ost))
     return out
 
 

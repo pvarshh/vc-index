@@ -49,7 +49,8 @@ def _db() -> sqlite3.Connection:
     db.executemany("INSERT INTO firm (id, name, type) VALUES (?, ?, 'vc')", [("f1", "F One"), ("f2", "F Two")])
     companies = [("c_klarna", "Klarna"), ("c_klarnag", "Klarna Group"), ("c_seat", "Seatco"),
                  ("c_both", "Bothco"), ("c_cur", "Collapsed"), ("c_cur2", "Collapsed Too"),
-                 ("c_live", "Liveco"), ("c_moved", "Movedco")]
+                 ("c_live", "Liveco"), ("c_moved", "Movedco"), ("c_aura", "Aura"), ("c_aurag", "Aura Group"),
+                 ("c_old", "Oldco")]
     db.executemany("INSERT INTO company (id, name) VALUES (?, ?)", companies)
     inv = [
         ("f1", "c_klarna", "crunchbase2015", "2010-05-01", "venture", "a", None),
@@ -62,6 +63,12 @@ def _db() -> sqlite3.Connection:
         ("f2", "c_cur2", "crunchbase2015", "2012-01-01", "venture", "a", None),
         ("f2", "c_live", "crunchbase2015", "2012-01-01", "venture", "a", None),
         ("f2", "c_moved", "crunchbase2015", "2012-01-01", "venture", "a", None),
+        # on the firm's website today (not counted), and a counted board seat on its twin
+        ("f1", "c_aura", "portfolios", None, None, None, "listed:now"),
+        ("f1", "c_aurag", "sec_form_d", "2022-01-01", None, None, "formd:board"),
+        # first dated by a source whose terms forbid passing it on
+        ("f2", "c_old", "crunchbase2013", "2005-01-01", "venture", "a", None),
+        ("f2", "c_old", "crunchbase2015", "2009-01-01", "seed", None, None),
     ]
     db.executemany("INSERT INTO investment (firm_id, company_id, source, date, round_type, round_code, round_key) "
                    "VALUES (?,?,?,?,?,?,?)", inv)
@@ -92,6 +99,15 @@ class HoldingTests(unittest.TestCase):
     def test_board_seat_on_a_reregistered_twin_is_dropped(self):
         self.assertIn(("f1", "c_klarna"), self.by)
         self.assertNotIn(("f1", "c_klarnag"), self.by)
+
+    def test_a_counted_twin_is_kept_over_one_only_on_todays_page(self):
+        self.assertTrue(self.by[("f1", "c_aurag")].counted)
+        self.assertFalse(self.by[("f1", "c_aura")].counted)
+
+    def test_open_first_round(self):
+        h = self.by[("f2", "c_old")]
+        self.assertEqual((h.year, h.open_year, h.open_stage), (2005, 2009, "seed"))
+        self.assertEqual(self.by[("f2", "c_live")].open_year, 2012)
 
     def test_a_redirect_is_not_a_live_site(self):
         self.assertTrue(self.by[("f2", "c_live")].site_live)
@@ -163,3 +179,20 @@ class BenchmarkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatusRedoTests(unittest.TestCase):
+    def test_a_redirect_does_not_outweigh_a_dead_domain_when_a_closure_is_set_aside(self):
+        db = sqlite3.connect(":memory:")
+        db.executescript(SCHEMA)
+        db.execute("INSERT INTO company (id, name) VALUES ('c_x', 'Xco')")
+        db.execute("INSERT INTO company_status (company_id, status, reported_status) VALUES ('c_x', 'closed', 'closed')")
+        db.executemany("INSERT INTO outcome (company_id, source, status, basis, as_of, date, detail) "
+                       "VALUES (?,?,?,?,?,?,?)", [
+                           ("c_x", "curated", "closed", "reported", "2019", "2019", None),
+                           ("c_x", "dns_liveness", "presumed_closed", "inferred", "2026-12-01", None, None),
+                           ("c_x", "websites", "operating", "inferred", "2026-12-01", None,
+                            "website check: redirects to buyer.example")])
+        db.execute("INSERT INTO investment (firm_id, company_id, source, date, round_type) "
+                   "VALUES ('f', 'c_x', 'crunchbase2015', '2012-01-01', 'seed')")
+        self.assertEqual(ix._statuses(db, {"crunchbase": 0.1})["c_x"], ("presumed_closed", None))

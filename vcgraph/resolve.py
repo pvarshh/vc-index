@@ -36,6 +36,7 @@ from .records import NOT_REDISTRIBUTED, ROOT, read_staging, staged_sources
 
 DB_PATH = ROOT / "data" / "vcgraph.sqlite"
 ALIASES_PATH = ROOT / "data" / "curated" / "firm_aliases.json"
+DISTINCT_PATH = ROOT / "data" / "curated" / "firm_distinct.json"
 TYPES_PATH = ROOT / "data" / "curated" / "firm_types.json"
 
 # Higher wins when sources disagree on a company's or firm's attributes.
@@ -52,28 +53,7 @@ FOUNDED_GAP = 5      # founding years this far apart, under different names: a r
 
 # --- privacy: evidence text quoted from company websites ------------------------
 
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_KEEP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?"
-                   r"|\b\d{1,3}(?:\.\d{1,3}){3}\b"  # dates, times and IP addresses
-                   r"|\b(?:cusip|cik|crd|isin|lei|ein|duns|uei|file(?:\s+(?:no|number))?)\.?:?\s*#?\s*[\w-]+",
-                   re.I)  # filing identifiers ('CUSIP 682876105')
-_PHONE = re.compile(r"(?<![\w/=?&#%.-])\+?\(?\d[\d\s().-]{7,}\d\)?(?![\w/])")
-
-
-def scrub(text: str | None) -> str | None:
-    """Evidence text without email addresses or phone numbers: a quoted domain-sale
-    page or contact line names people."""
-    if not text:
-        return text
-    text = _EMAIL.sub("[email]", text)
-    kept: list[str] = []
-
-    def hold(m: re.Match) -> str:
-        kept.append(m.group(0))
-        return f"\x00{len(kept) - 1}\x00"
-    t = _KEEP.sub(hold, text)
-    t = _PHONE.sub(lambda m: "[phone]" if sum(c.isdigit() for c in m.group(0)) >= 9 else m.group(0), t)
-    return re.sub("\x00(\\d+)\x00", lambda m: kept[int(m.group(1))], t)
+from .privacy import scrub  # noqa: E402  (re-exported: resolve.scrub)
 
 
 def strip_userinfo(url: str | None) -> str | None:
@@ -188,18 +168,40 @@ def _corporate(r: dict) -> bool:
     businesses), not its venture arm's: other sources type the arm itself
     corporate_vc ('GV', 'M12'). Crunchbase also files many investment firms as
     companies ('Steel Pier Capital', 'Elliott Management'): a name with an
-    investor's word in it is not a corporation's."""
+    investor's word in it is not a corporation's. Nor is a Wikidata business
+    with assets under management (BlackRock, The Carlyle Group, Schroders)."""
     src = r.get("source")
     if not ((src == "crunchbase2013" and str(r.get("key", "")).startswith("c:"))
-            or (src == "wikidata" and r.get("type_hint") == "corporate_vc")):
+            or (src == "wikidata" and r.get("type_hint") == "corporate_vc" and not r.get("aum_usd"))):
         return False
     return not _INVESTOR_WORDS.search((r.get("name") or "").lower())
 
 
 def firm_names(r: dict) -> list[str]:
     """A firm record's name and the other names its source knows it by (an SEC fund
-    family's members: 'Redpoint Omega' is also 'Redpoint Ventures IV')."""
-    return [n for n in [r.get("name"), *(r.get("aliases") or [])] if n]
+    family's members: 'Redpoint Omega' is also 'Redpoint Ventures IV'). An alias of
+    one word ('Nexus', 'Titan', 'Kindred') is left out: firms merge on these names,
+    and a bare word names many firms."""
+    aliases = [a for a in r.get("aliases") or [] if len(firm_strict_key(a).split()) >= 2]
+    return [n for n in [r.get("name"), *aliases] if n]
+
+
+@functools.lru_cache(maxsize=1)
+def _distinct() -> tuple[list[tuple[str, ...]], dict[str, dict[str, str]]]:
+    """The hand-checked list of firms that must stay apart (firm_distinct.json):
+    their names as key words, longest first, and each source's bare names."""
+    if not DISTINCT_PATH.exists():
+        return [], {}
+    raw = json.loads(DISTINCT_PATH.read_text())
+    names = {tuple(firm_strict_key(n).split()) for group in raw.get("apart", []) for n in group}
+    return sorted(names, key=len, reverse=True), raw.get("source_names", {})
+
+
+def distinct_tag(name: str | None) -> tuple[str, ...] | None:
+    """Which of the firms that must stay apart a name is: the longest listed name
+    it starts with ('Matrix Partners India Management' -> Matrix Partners India)."""
+    words = tuple(firm_strict_key(name or "").split())
+    return next((t for t in _distinct()[0] if words[:len(t)] == t), None)
 
 
 class Clusters:
@@ -214,8 +216,11 @@ class Clusters:
         self.d: dict[str, set] = defaultdict(set)
         self.s: dict[str, set] = defaultdict(set)
         self.corp: set[str] = set()
+        self.tag: dict[str, set] = defaultdict(set)
         for n, r in firms.items():
             root = uf.find(n)
+            if t := distinct_tag(r.get("name")):
+                self.tag[root].add(t)
             if h := _home(r):
                 self.c[root].add(h)
             if dm := _firm_domain(r):
@@ -235,9 +240,14 @@ class Clusters:
         ra, rb = self.uf.find(a), self.uf.find(b)
         if ra == rb:
             return False
+        ta, tb = self.tag.get(ra), self.tag.get(rb)
+        if ta and tb and ta != tb:
+            return False  # listed as different firms (firm_distinct.json)
         self.uf.union(ra, rb)
         r = self.uf.find(ra)
         o = rb if r == ra else ra
+        if o in self.tag:
+            self.tag[r] |= self.tag.pop(o)
         if o in self.c:
             self.c[r] |= self.c.pop(o)
         if o in self.d:
@@ -306,7 +316,7 @@ def _link_stems(uf: UnionFind, firms: dict[str, dict], portfolio: dict[str, set[
                 continue
             seen.add((stem, brand))
             groups[stem].append((n, brand, name))
-            common[stem] = words is None or all(w in words or w in _GENERIC for w in core)
+            common[stem] = common.get(stem, True) and (words is None or all(w in words or w in _GENERIC for w in core))
     links = 0
 
     def join(a: str, b: str) -> None:
@@ -712,44 +722,98 @@ def _year_before(d: str) -> str:
     return f"{int(d[:4]) - 1:04d}{d[4:]}"
 
 
-def sign_of_life(investments: list[tuple[str, str | None, str | None]],
-                 outcomes: list[dict]) -> str | None:
-    """The latest date a company was certainly alive, from dated public records:
-    a funding round (not a firm's listing), a Form D a year before it was filed (a
-    filing can follow a shutdown by months), a unicorn list's entry."""
-    best = ""
-    for src, date, rkey in investments:
-        if not date or len(date) < 7 or src == "curated" or (rkey or "").startswith("listed:"):
+# records that show money moved, not that the company still runs: a lender's
+# drawdown or a secondary sale can follow a shutdown
+NOT_LIFE = frozenset({"debt", "post_ipo_debt", "secondary", "non_equity_assistance"})
+ACQUISITION_SLACK = 6   # months after an acquisition in which a dated round may still be its own
+LIFE_AFTER_ACQUISITION = 2  # dated rounds after that which show the company stayed its own
+
+
+class Life(str):
+    """The latest date a company was certainly alive (compares as that date);
+    `dated` holds every such (date, source)."""
+    dated: tuple[tuple[str, str], ...] = ()
+
+
+def sign_of_life(investments: list[tuple], outcomes: list[dict]) -> Life | None:
+    """When a company was certainly alive, from dated public records: an equity
+    round or grant (not a firm's listing, a loan or a secondary sale), and a Form
+    D a year before it was filed (a filing can follow a shutdown by months).
+    Investments are (source, date, round_key[, round_type]). A unicorn list is no
+    evidence: it carried Greensill four years after its collapse."""
+    dated: set[tuple[str, str]] = set()
+    for src, date, rkey, *rest in investments:
+        rtype = rest[0] if rest else None
+        if not date or len(date) < 7 or src == "curated" or (rkey or "").startswith("listed:") \
+                or (rtype or "") in NOT_LIFE:
             continue
-        d = _year_before(date) if src == "sec_form_d" else date
-        best = max(best, d)
+        dated.add((_year_before(date) if src == "sec_form_d" else date, src))
     for o in outcomes:
-        if o["status"] != "operating" or o["basis"] != "reported" or not o.get("as_of"):
-            continue
-        if o.get("source") == "sec_form_d":
-            best = max(best, _year_before(o["as_of"]))
-        elif o.get("source") == "cbinsights_unicorns":
-            best = max(best, o["as_of"])
-    return best or None
+        if o["status"] == "operating" and o["basis"] == "reported" and o.get("as_of") \
+                and o.get("source") == "sec_form_d":
+            dated.add((_year_before(o["as_of"]), "sec_form_d"))
+    if not dated:
+        return None
+    life = Life(max(d for d, _ in dated))
+    life.dated = tuple(sorted(dated))
+    return life
+
+
+def _end(d: str) -> str:
+    """The last day a partial date can mean: '2022' -> '2022-12-31'."""
+    return d + "-12-31" if len(d) == 4 else d + "-31" if len(d) == 7 else d
+
+
+def _months_after(d: str, n: int) -> str:
+    y, m = int(d[:4]), int(d[5:7]) + n
+    y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
+    return f"{y:04d}-{m:02d}{d[7:]}"
+
+
+def superseded(o: dict, outs: list[dict], life: str | None) -> bool:
+    """A reported closure or acquisition that later records show didn't end the
+    company: a closure it outlived (an equity round or filing after the end of
+    the period its date names), or an acquisition followed by an IPO, a place on
+    a unicorn list (which drops companies when they're bought), or two rounds
+    more than six months on (an announced deal that fell through, a stake
+    recorded as a purchase, a spin-out) from a source that also recorded the
+    company before it: rounds that only start years later are a namesake's."""
+    w = _when(o) or (o.get("as_of") if o["status"] == "closed" else None)
+    if not w or o["basis"] != "reported" or len(w) < 4:
+        return False
+    end = _end(w)
+    if o["status"] == "closed":
+        return bool(life) and life > end
+    if o["status"] != "acquired":
+        return False
+    lim = _months_after(end, ACQUISITION_SLACK)
+    dated = getattr(life, "dated", ())
+    before = {src for d, src in dated if d <= end}
+    later = {d[:7] for d, src in dated if d > lim and src in before}
+    if len(later) >= LIFE_AFTER_ACQUISITION:
+        return True
+    if any(x["status"] == "ipo" and x["basis"] == "reported" and (_when(x) or "") > end for x in outs):
+        return True
+    return any(x.get("source") == "cbinsights_unicorns" and x["status"] == "operating"
+               and (x.get("as_of") or "") > lim for x in outs)
 
 
 def resolve_status(outs: list[dict], alive_after: str | None = None,
                    listings: frozenset[str] | set[str] | None = None) -> dict | None:
     """Pick one status for a company from all its outcome records.
-    - Reported terminal events (ipo, acquired, closed) win, except a closure the
-      company outlived: `alive_after` (see sign_of_life) is later than it.
-    - Dated events go by date, earliest first; a dated event outranks an undated
-      one; among undated ones an exit outranks a closure notice (a site that says
-      "we have shut down" after an acquisition).
+    - A closure or acquisition that later records refute is set aside (see
+      `superseded`; `alive_after` comes from sign_of_life).
+    - Reported terminal events (ipo, acquired, closed) win. Dated events go by
+      date, earliest first; a dated event outranks an undated one; among undated
+      ones an exit outranks a closure notice (a site that says "we have shut
+      down" after an acquisition).
     - Otherwise a presumed death (our website check, the DNS check) stands unless
       a live site on any of its domains, or later evidence that isn't a firm's own
       listing, says otherwise. A redirect is no verdict either way."""
+    outs = [o for o in outs if not (o["status"] in ("closed", "acquired") and superseded(o, outs, alive_after))]
     if not outs:
         return None
     terminal = [o for o in outs if o["status"] in TERMINAL and o["basis"] == "reported"]
-    if alive_after:
-        terminal = [o for o in terminal if o["status"] != "closed"
-                    or (_when(o) or o.get("as_of") or "") >= alive_after]
     if terminal:
         dated = [o for o in terminal if _when(o)]
         if dated:
@@ -800,6 +864,11 @@ def link_firms(firms: dict[str, dict], portfolio: dict[str, set[str]],
                 v = _firm_domain(r)  # not a shared social page
             if v:
                 groups[str(v).lower()].append((r["source"], n))
+        for v, members in groups.items():
+            tags = Counter(t for _, m in members if (t := distinct_tag(firms[m].get("name"))))
+            if len(tags) > 1:  # a listed firm's id on another's record: the fewer are wrong
+                keep = tags.most_common(1)[0][0]
+                groups[v] = [(src, m) for src, m in members if distinct_tag(firms[m].get("name")) in (None, keep)]
         stats[f"firm_links_{scheme}"] = _link_unambiguous(fuf, groups)
     cl = Clusters(fuf, firms)
     # Firms merge on name alone, within and across sources. A short name ('CRV',
@@ -954,7 +1023,10 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     # ---- firms -----------------------------------------------------------
     firms: dict[str, dict] = {}
     for s in sources:
+        renames = _distinct()[1].get(s, {})
         for r in read_staging(s, "firm"):
+            if r.get("name") in renames:
+                r = {**r, "name": renames[r["name"]]}
             firms[_node(s, r["key"])] = r
     portfolio = _portfolios(sources, company_id)
     fuf = link_firms(firms, portfolio, aliases, stats)
@@ -972,11 +1044,12 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     # ---- investments -----------------------------------------------------
     investments = []
     round_mix: dict[str, Counter] = defaultdict(Counter)
+    round_mix_open: dict[str, Counter] = defaultdict(Counter)  # the same, from sources we may share
     missing = Counter()
     seen = firstseen.Register()
     track = firstseen.tracked_sources()
     # dated public records of each company's activity, for sign_of_life
-    activity: dict[str, list[tuple[str, str | None, str | None]]] = defaultdict(list)
+    activity: dict[str, list[tuple]] = defaultdict(list)
     for s in sources:
         rows = list(read_staging(s, "investment"))
         if s in track:
@@ -993,8 +1066,10 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
                                 r.get("round_code"), r.get("round_amount_usd"),
                                 r.get("round_key"), 1 if r.get("lead") else None))
             if r.get("date"):
-                activity[cid].append((s, r.get("date"), r.get("round_key")))
+                activity[cid].append((s, r.get("date"), r.get("round_key"), r.get("round_type")))
             round_mix[fid][r.get("round_type") or "unknown"] += 1
+            if s not in NOT_REDISTRIBUTED:
+                round_mix_open[fid][r.get("round_type") or "unknown"] += 1
     stats["investments_unlinked"] = sum(missing.values())
     seen.save()
     stats.update(seen.stats)
@@ -1026,7 +1101,10 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             release_drop.append(("f", fid))
         elif len(opened) < len(recs):
             o = attrs(opened)
-            orow = (fid, o["name"] or a["name"], ftype, o.get("country"), o.get("city"), o.get("website"),
+            ohints = [(r["source"], r.get("type_hint")) for r in sorted(opened, key=lambda r: -_priority(r["source"]))]
+            otype = override or classify(o["name"] or a["name"], [h for h in ohints if h[1]],
+                                         round_mix_open.get(fid, Counter()))
+            orow = (fid, o["name"] or a["name"], otype, o.get("country"), o.get("city"), o.get("website"),
                     o.get("founded"), o.get("aum_usd"), ",".join(sorted({r["source"] for r in opened})))
             if orow != row:
                 firm_open.append(orow)

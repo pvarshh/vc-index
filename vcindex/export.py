@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -17,7 +18,7 @@ from vcgraph.resolve import DB_PATH
 from vcgraph.records import NOT_REDISTRIBUTED, ROOT
 
 from . import stats
-from .index import MODES, RECENT_FROM, compute
+from .index import MODES, RECENT_FROM, _died, compute
 
 OUT = ROOT / "site" / "data" / "vcindex.json"
 
@@ -277,20 +278,35 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
 
     fid_of = [None]  # the firm period() is describing
 
-    def dead_ref(fid: str, h, reported: int) -> int:
-        """The company row of a death the redistributable sources support too, else -1."""
+    def dead_ref(fid: str, h, reported: bool, broad: bool) -> int:
+        """The company row of a death the redistributable sources support too, in
+        every list it is in (reported, broad), else -1."""
         cid = h.company_id
         if not nameable(fid, cid):
             return -1
         s = ostatus(cid)
-        ok = s.get("reported") == "closed" if reported else s.get("status") in ("closed", "presumed_closed")
+        ok = ((not reported or s.get("reported") == "closed")
+              and (not broad or s.get("status") in ("closed", "presumed_closed")))
         return co(cid) if ok else -1
+
+    def dead_entry(fid: str, h, reported: bool, broad: bool) -> list:
+        """[company row or -1, entry year, stage, in reported list, in broad list].
+        A named company's year and stage come from redistributable sources only
+        (None when only a left-out source dates the deal); an unnamed one keeps
+        its year for the death-years chart, and no stage."""
+        ref = dead_ref(fid, h, reported, broad)
+        if ref >= 0:
+            return [ref, h.open_year, h.open_stage, int(reported), int(broad)]
+        return [ref, h.year, None, int(reported), int(broad)]
 
     def period(m: dict, hs: list) -> dict:
         """A firm's numbers over one span of deal years."""
         years = [h.year for h in hs if h.year]
-        dead_r = [h for h in hs if h.reported_status == "closed"]
-        dead_b = [h for h in hs if h.status == "presumed_closed" and h.reported_status not in ("ipo", "acquired", "closed")]
+        # the same deaths the index counts in each mode, so a list's length is its count
+        dead_r = [h for h in hs if _died(h, "reported")]
+        dead_b = [h for h in hs if _died(h, "broad")]
+        in_r, in_b = {id(h) for h in dead_r}, {id(h) for h in dead_b}
+        dead_any = dead_r + [h for h in dead_b if id(h) not in in_r]
         wins = [h for h in hs if h.status in ("ipo", "acquired")]
         packed = {}
         for mode in MODES:
@@ -305,12 +321,12 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
             "self": _r(m.get("self_share"), 2),
             "n": m["n"], "y": [min(years), max(years)] if years else None,
             **packed, "x": [x["o"], None, None] if m.get("selfbench") else [x["o"], _r(x["e"], 2), _r(x["mean"])],
-            "cap": [int(cap(dead_r)), int(cap(dead_r) + cap(dead_b))],
-            # every death stays in the list (the death-years chart counts them); one
-            # only a left-out source supports is listed without its name (-1)
-            "dead": [[dead_ref(fid_of[0], h, r), h.year, h.stage, r] for h, r in
-                     sorted([(h, 1) for h in dead_r] + [(h, 0) for h in dead_b],
-                            key=lambda x: -(ocompany(x[0].company_id)["total"] or 0))],
+            "cap": [int(cap(dead_r)), int(cap(dead_b))],
+            # every death stays in the list (the death-years chart counts them), flagged
+            # with the modes that count it; one only a left-out source supports is
+            # listed without its name (-1)
+            "dead": [dead_entry(fid_of[0], h, id(h) in in_r, id(h) in in_b) for h in
+                     sorted(dead_any, key=lambda h: -(ocompany(h.company_id)["total"] or 0))],
             "wins": [co(h.company_id) for h in
                      sorted((h for h in wins if nameable(fid_of[0], h.company_id)
                              and ostatus(h.company_id).get("status") in ("ipo", "acquired")),
@@ -371,7 +387,9 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     graveyard = [[co(cid), sorted((f_index[f] for f in backers[cid] if f in f_index))]
                  for cid in dead[:GRAVEYARD_SIZE]]
 
-    max_e = max((r["r"][1] for r in rows if r["r"][1] is not None), default=10)
+    # the funnel's limits reach the largest expected count shown in any mode or period
+    max_e = max((p[k][1] for r in rows for p in (r, r["rec"] or {}) for k in ("r", "b")
+                 if p.get(k) and p[k][1] is not None), default=10)
     grid = [0.3 * (max(max_e, 1) * 1.5 / 0.3) ** (i / 120) for i in range(121)]
     funnel = [[_r(p["e"], 3), _r(p["q0.025"]), _r(p["q0.975"]), _r(p["q0.001"]), _r(p["q0.999"])]
               for p in stats.funnel(grid)]
@@ -437,6 +455,7 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
         "meta": {"built_at": time.strftime("%Y-%m-%d"), "indistinct": indistinct(res), "alpha": {k: _r(v) for k, v in res["alpha"].items()},
                  "fit_pool": res["fit_pool"], "totals": totals, "status_counts": status_counts,
                  "sources": sources, "country_multipliers": res["country_multipliers"],
+                 "recent_country_multipliers": res["recent_country_multipliers"],
                  "min_portfolio": MIN_PORTFOLIO, "ids": ids, "trackers": {k: _r(v) for k, v in res["trackers"].items()},
                  "web": {"checked": len(web), "verdicts": dict(web_counts), "dead_why": dict(web_why),
                          "dates": [web_dates[0], web_dates[-1]] if web_dates else None},
@@ -449,11 +468,17 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
         "blowups": blowups, "funnel": funnel,
     }
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(doc, separators=(",", ":"), ensure_ascii=False))
+    # written beside the target and renamed over it: a reader (publish, the site) never
+    # sees half a file
+    part = out.with_name(out.name + ".part")
+    part.write_text(json.dumps(doc, separators=(",", ":"), ensure_ascii=False))
+    os.replace(part, out)
     db.close()
     return {"firms": len(rows), "directory": len(directory), "companies": len(co_rows), "graveyard": len(graveyard),
             "blowups": len(blowups), "bytes": out.stat().st_size}
 
 
 if __name__ == "__main__":
-    print(build())
+    from vcgraph.locks import held
+    with held("graph", wait=True):  # the lock the refresh holds while it builds and exports
+        print(build())

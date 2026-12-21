@@ -1435,12 +1435,9 @@ def _emit_funds(w: StagingWriter, funds: dict[str, _Fund], stats: Counter) -> tu
                               "country": country, "city": city,
                               "type_hint": "vc" if n_vc >= n_pe else "private_equity"}
 
+    before = {k: rec["name"] for k, rec in firms.items()}
     canon = _families(funds, links, firms, hubs)
-    # every name a firm's merged families went by, for the board-seat rule that a
-    # firm is never credited with a company named like itself
-    firm_names: dict[str, set[str]] = defaultdict(set)
-    for k, rec in firms.items():
-        firm_names[canon.get(k, k)].add(rec["name"])
+    firm_names = every_name(firms, canon, before)
     stats["fund_families_merged"] = sum(k != v for k, v in canon.items())
     links = {c: (canon.get(k, k), tier) for c, (k, tier) in links.items()}
     firms = {k: rec for k, rec in firms.items() if canon.get(k, k) == k}
@@ -1470,6 +1467,18 @@ _PROGRAM = {"omega", "founders", "select", "growth", "seed", "scout", "annex", "
 # words that make a firm's own name of a family's shared words: 'Redpoint Ventures'
 _FIRM_WORDS = {"capital", "partners", "ventures", "venture", "vc", "investments", "equity",
                "management", "group", "associates", "advisors", "advisers", "holdings"}
+
+
+def every_name(firms: dict[str, dict], canon: dict[str, str],
+               before: dict[str, str]) -> dict[str, set[str]]:
+    """Firm key -> every name its merged families went by, for the board-seat rule
+    that a firm is never credited with a company named like itself. `before`: the
+    names before _families renamed each family's record ('Redpoint Omega', now
+    'Redpoint Ventures')."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for k, rec in firms.items():
+        out[canon.get(k, k)] |= {before.get(k, rec["name"]), rec["name"], *(rec.get("aliases") or ())}
+    return out
 
 
 def _family_name(members: list[tuple[str, int]]) -> str:

@@ -449,11 +449,11 @@ function whyNot(f){if(f.why&&M(f)[2]==null)return f.why;const g=groupOf(f.type);
   if(f.n<st.min)return f.n<D.meta.min_portfolio?`Only ${fmt(f.n)} of its investments are on public record or an archived page, which is too few to rank. ${f.nl?`Another ${fmt(f.nl)} appear only on its current website, and those don't count.`:''}`:`${fmt(f.n)} companies, under your minimum of ${st.min}.`;
   if(st.country&&f.country!==st.country)return 'Based outside the country you filtered on.';return ''}
 function renderAlso(q,shown){const el=$('#also');if(!q){el.innerHTML='';return}
-  const hit=D.firms.filter(f=>!shown.has(f)&&f.name.toLowerCase().includes(q)),rk=f=>f.n>=D.meta.min_portfolio;
-  const other=hit.filter(rk).slice(0,10),web=hit.filter(f=>!rk(f)).slice(0,10),dir=D.directory.filter(r=>r[0].toLowerCase().includes(q)).slice(0,10);
-  if(!other.length&&!web.length&&!dir.length){el.innerHTML='';return}
+  const hit=D.firms.filter(f=>!shown.has(f)&&f.name.toLowerCase().includes(q)),big=f=>f.n>=D.meta.min_portfolio,rk=f=>big(f)&&M(f)[2]!=null;
+  const other=hit.filter(rk).slice(0,10),unr=hit.filter(f=>big(f)&&!rk(f)).slice(0,10),web=hit.filter(f=>!big(f)).slice(0,10),dir=D.directory.filter(r=>r[0].toLowerCase().includes(q)).slice(0,10);
+  if(!other.length&&!unr.length&&!web.length&&!dir.length){el.innerHTML='';return}
   const li=f=>`<li><button class="linkbtn" data-i="${byId[f.id]}" type="button">${esc(f.name)}</button> <span class="sub">${M(f)[2]!=null&&rk(f)?`failure ratio ${M(f)[2].toFixed(2)}. `:''}${f.pg?`${fmt(f.pg[2])} of ${fmt(f.pg[1])} companies on its website have dead sites. `:''}${esc(whyNot(f))}</span></li>`;
-  el.innerHTML=`<div class="also">${other.length?`<h4>Ranked under another filter</h4><ul>${other.map(li).join('')}</ul>`:''}${web.length?`<h4>Too few companies to rank, website checked</h4><ul>${web.map(li).join('')}</ul>`:''}${dir.length?`<h4>Too few companies to rank</h4><ul>${dir.map(r=>`<li><button class="linkbtn" data-d="${D.directory.indexOf(r)}" type="button">${esc(r[0])}</button> <span class="sub">${esc(dirLine(r))}</span></li>`).join('')}</ul>`:''}</div>`}
+  el.innerHTML=`<div class="also">${other.length?`<h4>Ranked under another filter</h4><ul>${other.map(li).join('')}</ul>`:''}${unr.length?`<h4>Not ranked</h4><ul>${unr.map(li).join('')}</ul>`:''}${web.length?`<h4>Too few companies to rank, website checked</h4><ul>${web.map(li).join('')}</ul>`:''}${dir.length?`<h4>Too few companies to rank</h4><ul>${dir.map(r=>`<li><button class="linkbtn" data-d="${D.directory.indexOf(r)}" type="button">${esc(r[0])}</button> <span class="sub">${esc(dirLine(r))}</span></li>`).join('')}</ul>`:''}</div>`}
 const dirLine=r=>`${TYPES[r[1]]||r[1]||'Investor'}${r[2]?', '+r[2]:''}. ${r[7]?`${fmt(r[7])} SEC fund ${r[7]===1?'filing':'filings'}${r[8]?` since ${r[8]}`:''}. `:''}${fmt(r[3])} ${r[3]===1?'company':'companies'} on record${r[6]?`, ${fmt(r[6])} more on its website`:''}.`;
 
 const WHY={dns:'Domain gone',parked:'Parked or for sale',placeholder:'Hosting placeholder',squatted:'Taken over by a spam site',shutdown:'Shutdown notice on site',unreachable:'No response',repurposed:'Domain reused by someone else'};
@@ -479,7 +479,7 @@ function siteFindings(f){if(!f.pg)return '';
 function trkNote(f){const t=f.trk??1,l=f.nl?`Its website lists another ${plural(f.nl,'company','companies')} we know only from there. ${f.nl===1?'It doesn\'t':'They don\'t'} count, because ${LISTED_WHY}.`:'';
   return t>=.9?l:`${l} Only ${Math.round(t*100)}% of its companies are tracked by a source that records shutdowns (YC or Crunchbase). Failures among the rest can go unrecorded, so each company is only compared with companies tracked the same way.`}
 function caseFile(f){
-  const m=M(f),ranked=m[2]!=null&&f.n>=D.meta.min_portfolio,dead=f.dead.filter(d=>st.mode==='b'||(d.length>3?d[3]===1:d[0]>=0&&D.companies[d[0]][9]==='closed'));
+  const m=M(f),ranked=m[2]!=null&&f.n>=D.meta.min_portfolio,dead=f.dead.filter(d=>d[st.mode==='b'?4:3]===1);
   const named=dead.filter(d=>d[0]>=0),unnamed=dead.length-named.length;
   const rows=named.slice(0,80).map(([ci,y,s])=>{const c=D.companies[ci];return `<tr><td class="nm">${esc(c[0])}${c[2]?`<div class="sub">${esc(c[2])}</div>`:''}</td><td>${esc(c[1]||'')}</td><td class="n">${y?esc(y):''}</td><td>${esc(STAGES[s]||s)}</td><td class="n">${money(c[3])}</td><td>${howWeKnow(c)}</td></tr>`}).join('');
   const pgRows=f.pgdead.slice(0,60).map(ci=>{const c=D.companies[ci];return `<tr><td>${esc(c[0])}</td><td>${howWeKnow(c)}</td></tr>`}).join('');
@@ -545,13 +545,14 @@ function renderData(){const m=D.meta,t=m.totals,w=m.web||{verdicts:{}},src=m.sou
     +(conn.length?`<tr class="fam"><td colspan="7">Imported directly from firms</td></tr><tr><td>Portfolio lists from ${fmt(conn.length)} firms' websites and feeds</td><td class="n" style="text-align:left">live</td><td class="n">${fmt(conn.length)}</td><td class="n">${fmt(sum('companies'))}</td><td class="n">${fmt(sum('investments'))}</td><td class="n">${fmt(sum('outcomes'))}</td><td class="sub">Each firm's public website</td></tr>`:'');
   $('#conn').innerHTML=conn.length?`<details><summary>The ${fmt(conn.length)} firms we import directly</summary><p class="sub">${conn.map(s=>`${esc(s.name.replace(/ (portfolio|companies|alumni portfolio|featured startups|portfolio companies)$/,''))} (${fmt(s.companies)})`).join(', ')}</p></details>`:''}
 
-function renderMethod(){const m=D.meta,t=m.totals,cm=Object.entries(m.country_multipliers.reported).sort((a,b)=>a[1]-b[1]),w=m.web||{verdicts:{}};
+const cmName=k=>k==='other'?'other countries':k==='unknown'?'companies with no known country':k;
+function renderMethod(){const m=D.meta,t=m.totals,cm=Object.entries(((st.period==='rec'&&m.recent_country_multipliers)||m.country_multipliers).reported).sort((a,b)=>a[1]-b[1]),w=m.web||{verdicts:{}};
   const c=cohort('venture').filter(f=>M(f)[1]>0),small=by('ratio',c.filter(f=>f.n<=40))[0],big=c.filter(f=>f.n>=300).sort((a,b)=>M(b)[0]/M(b)[1]-M(a)[0]/M(a)[1])[0];
   const wrow=f=>{const x=M(f);return `<tr class="row" data-i="${byId[f.id]}" tabindex="0"><td class="nm">${esc(f.name)}</td><td class="n">${fmt(f.n)}</td><td class="n">${fmt(x[0])}</td><td class="n">${x[1].toFixed(1)}</td><td class="n">${(x[0]/x[1]).toFixed(2)}</td><td class="n"><b>${x[2].toFixed(2)}</b></td><td class="n">${x[3].toFixed(2)} to ${x[4].toFixed(2)}</td></tr>`};
   const work=[small,big].filter(Boolean);
   const facts=[
     ['Controls for','Stage, year and country. Not sector, since choosing sectors is part of picking.'],
-    ['Country records',cm.length?`Recorded failures run from ${cm[0][1]}× the average in ${esc(cm[0][0])} to ${cm[cm.length-1][1]}× in ${esc(cm[cm.length-1][0])}, after stage and year. Expected failures are scaled to match.`:''],
+    ['Country records',cm.length?`Recorded failures run from ${cm[0][1]}× the average in ${esc(cmName(cm[0][0]))} to ${cm[cm.length-1][1]}× in ${esc(cmName(cm[cm.length-1][0]))}, after stage and year. Expected failures are scaled to match.`:''],
     ['Exits beat dead sites',`A redirect to a site that carries the company's name, a reported acquisition or IPO, an exit label on the firm's own page, or an SEC filing that names a buyer (${fmt(srcOf('sec_acquisitions').outcomes||0)} found).`],
     ['Portfolio pages','A company seen only on a firm\'s current page doesn\'t count. One on an archived copy does, and so does one that appears after an earlier full copy without it, or after our first weekly read of the page, dated to when it appeared.'],
     ['Years',`The rankings use deals first recorded from ${m.recent_from} on, by a dated round, a board seat or a copy of the firm's page from that year, unless "All years" is picked. A deal first recorded later may have been made earlier. Most older deals come from Crunchbase\'s 2013 and 2015 exports.`],

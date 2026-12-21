@@ -361,10 +361,53 @@ class StatusTests(unittest.TestCase):
         alive = [closed, out("sec_form_d", "operating", as_of="2023-08-17")]
         self.assertEqual(resolve_status(alive, sign_of_life([], alive), LISTINGS)["status"], "operating")
 
-    def test_a_unicorn_list_entry_outlives_a_closure(self):
-        outs = [out("crunchbase2015", "closed", as_of="2015-12-04"),
+    def test_a_unicorn_list_entry_does_not_outlive_a_closure(self):
+        # Greensill collapsed in 2021 and was still on the list in mid-2025
+        outs = [out("curated", "closed", as_of="2021", date="2021"),
                 out("cbinsights_unicorns", "operating", as_of="2025-06-30")]
-        self.assertEqual(resolve_status(outs, sign_of_life([], outs), LISTINGS)["status"], "operating")
+        self.assertEqual(resolve_status(outs, sign_of_life([], outs), LISTINGS)["status"], "closed")
+
+    def test_a_year_only_closure_is_not_outlived_within_its_year(self):
+        # Celsius: closed '2022', with a round dated March 2022
+        outs = [out("curated", "closed", as_of="2022", date="2022")]
+        life = sign_of_life([("fliar", "2022-03-31", "r1", "venture")], outs)
+        self.assertEqual(resolve_status(outs, life, LISTINGS)["status"], "closed")
+
+    def test_a_loan_after_a_closure_is_no_sign_of_life(self):
+        # Convoy shut in 2023; a lender's row is dated 2025
+        outs = [out("curated", "closed", as_of="2023", date="2023")]
+        life = sign_of_life([("fliar", "2025-03-03", "r1", "debt")], outs)
+        self.assertEqual(resolve_status(outs, life, LISTINGS)["status"], "closed")
+
+    def test_an_outlived_closure_is_not_returned_as_a_fallback(self):
+        outs = [out("crunchbase2015", "closed", as_of="2015-12-04")]
+        life = sign_of_life([("fliar", "2022-01-10", "r1", "venture")], outs)
+        self.assertIsNone(resolve_status(outs, life, LISTINGS))
+
+    def test_rounds_after_an_announced_acquisition_refute_it(self):
+        # OpenAI: a rejected bid recorded as an acquisition, then more rounds
+        acq = out("fliar", "acquired", as_of="2026-10-17", date="2025-02-10")
+        rounds = [("fliar", d, f"r{i}", "venture") for i, d in
+                  enumerate(["2023-01-23", "2025-09-22", "2025-11-12"])]
+        outs = [acq, out("a16z", "operating", as_of="2026-12-01")]
+        self.assertEqual(resolve_status(outs, sign_of_life(rounds, outs), LISTINGS)["status"], "operating")
+
+    def test_a_namesakes_later_rounds_do_not_refute_an_acquisition(self):
+        # Slide, bought by Google in 2010; another 'Slide' raised from 2021
+        acq = out("crunchbase2015", "acquired", as_of="2015-12-04", date="2010-08-06")
+        rounds = [("crunchbase2015", "2008-01-01", "a", "venture"),
+                  ("fliar", "2021-11-22", "b", "venture"), ("fliar", "2025-06-16", "c", "venture")]
+        self.assertEqual(resolve_status([acq], sign_of_life(rounds, [acq]), LISTINGS)["status"], "acquired")
+
+    def test_a_later_ipo_or_unicorn_listing_refutes_an_acquisition(self):
+        # CoreWeave: a stake recorded as a purchase in 2023, an IPO in 2025
+        acq = out("fliar", "acquired", as_of="2026-10-17", date="2023-09-27")
+        ipo = out("ritter_ipo", "ipo", as_of="2026-01-01", date="2025-03-28")
+        self.assertEqual(resolve_status([acq, ipo], None, LISTINGS)["status"], "ipo")
+        # Fanatics: bought in 2011, spun out, a unicorn in 2025
+        acq = out("crunchbase2013", "acquired", as_of="2013-12-12", date="2011-02-09")
+        uni = out("cbinsights_unicorns", "operating", as_of="2025-06-30")
+        self.assertEqual(resolve_status([acq, uni], None, LISTINGS)["status"], "operating")
 
     def test_an_exit_outranks_an_undated_closure_notice(self):
         # Caper: the site says it shut down; YC says it was acquired; neither is dated

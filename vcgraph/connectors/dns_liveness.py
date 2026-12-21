@@ -18,7 +18,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import dnscheck
-from ..records import RAW_DIR, StagingWriter, read_staging, staged_sources
+from ..records import NOT_REDISTRIBUTED, RAW_DIR, StagingWriter, read_staging, staged_sources
 
 SOURCE = "dns_liveness"
 ORDER = 100
@@ -46,9 +46,12 @@ def _check(domain: str) -> str:
 
 
 def _domains() -> set[str]:
+    """Company domains from sources whose records may be passed on. The other
+    derived checks only copy domains, and a domain that only a restricted source
+    gives is neither checked nor staged."""
     out: set[str] = set()
     for s in staged_sources():
-        if s == SOURCE:
+        if s in (SOURCE, "websites", "sec_acquisitions") or s in NOT_REDISTRIBUTED:
             continue
         for r in read_staging(s, "company"):
             d = r.get("domain") or (r.get("ids") or {}).get("domain")
@@ -88,10 +91,11 @@ def fetch(refresh: bool = False) -> None:
 
 def parse() -> dict[str, int]:
     results = json.loads(_RESULTS.read_text()) if _RESULTS.exists() else {}
+    known = _domains() if results else set()
     with StagingWriter(SOURCE) as w:
         for d, r in sorted(results.items()):
-            if r["status"] != "gone":
-                continue
+            if r["status"] != "gone" or d not in known:
+                continue  # alive, or no source we may pass on gives this domain now
             w.write({"kind": "company", "key": d, "name": d, "domain": d, "ids": {"domain": d}})
             w.write({"kind": "outcome", "company_key": d, "status": "presumed_closed",
                      "as_of": r["checked"], "basis": "inferred",

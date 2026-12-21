@@ -39,7 +39,7 @@ import urllib.parse
 from collections import Counter
 
 from ..normalize import name_key
-from ..records import RAW_DIR, StagingWriter
+from ..records import NOT_REDISTRIBUTED, RAW_DIR, StagingWriter, read_staging, staged_sources
 from ._portfolio import save_json
 from .sec_form_d import SecAccessDenied, sec_get
 
@@ -103,14 +103,48 @@ _PUBLIC_ROUND = ("i.date IS NOT NULL AND COALESCE(i.round_key, '') NOT LIKE 'lis
                  "AND COALESCE(i.round_key, '') NOT LIKE 'formd:board%'")
 
 
+_RESTRICTED_SQL = ", ".join(f"'{s}'" for s in sorted(NOT_REDISTRIBUTED))
+
+
+def _tables(db: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+
+
+def _open_sql(db: sqlite3.Connection) -> dict[str, str]:
+    """SQL pieces that read the graph's open view: each company's values without
+    those only restricted sources give, its status from open records, no company
+    that only restricted sources know, no round only they record. A graph without
+    the open view (an old one, a test's) is read as it is."""
+    t = _tables(db)
+    view = {"company_open", "status_open", "release_drop"} <= t
+    src = "source" in _columns(db, "investment")
+    return {
+        "join": ("LEFT JOIN company_open o ON o.id = c.id LEFT JOIN status_open so ON so.company_id = c.id"
+                 if view else ""),
+        "name": "COALESCE(o.name, c.name)" if view else "c.name",
+        "domain": "CASE WHEN o.id IS NULL THEN c.domain ELSE o.domain END" if view else "c.domain",
+        "founded": "CASE WHEN o.id IS NULL THEN c.founded ELSE o.founded END" if view else "c.founded",
+        "status": "COALESCE(so.status, s.status)" if view else "s.status",
+        "kept": ("c.id NOT IN (SELECT id FROM release_drop WHERE kind = 'company')" if view else "1"),
+        "round": f"{_PUBLIC_ROUND} AND i.source NOT IN ({_RESTRICTED_SQL})" if src else _PUBLIC_ROUND,
+    }
+
+
 def candidates(db_path) -> list[dict]:
-    """Companies the graph presumes closed, with their first investment year."""
+    """Companies the graph presumes closed, with their first investment year: by
+    their open values only, the name and domain a search for them is staged under."""
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    q = _open_sql(db)
     rows = db.execute(f"""
-        SELECT c.id, c.name, c.domain, MIN(CASE WHEN {_PUBLIC_ROUND} THEN substr(i.date, 1, 4) END), c.founded
-        FROM company c JOIN company_status s ON s.company_id = c.id
+        SELECT c.id, {q['name']}, {q['domain']}, MIN(CASE WHEN {q['round']} THEN substr(i.date, 1, 4) END),
+               {q['founded']}
+        FROM company c JOIN company_status s ON s.company_id = c.id {q['join']}
         JOIN investment i ON i.company_id = c.id
-        WHERE s.status = 'presumed_closed'
+        WHERE {q['status']} = 'presumed_closed' AND {q['kept']}
         GROUP BY c.id""").fetchall()
     db.close()
     words = _words()
@@ -233,9 +267,11 @@ def _first_round() -> dict[str, int]:
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     try:
         out: dict[str, int] = {}
+        q = _open_sql(db)
         for name, dom, y in db.execute(f"""
-                SELECT c.name, c.domain, MIN(substr(i.date, 1, 4)) FROM investment i
-                JOIN company c ON c.id = i.company_id WHERE {_PUBLIC_ROUND} GROUP BY c.id"""):
+                SELECT {q['name']}, {q['domain']}, MIN(substr(i.date, 1, 4)) FROM investment i
+                JOIN company c ON c.id = i.company_id {q['join']}
+                WHERE {q['round']} AND {q['kept']} GROUP BY c.id"""):
             if not (y and y.isdigit()):
                 continue
             for k in (dom, "name:" + name_key(clean_name(name or ""))):
@@ -253,25 +289,54 @@ def _founded() -> dict[str, int]:
         return {}
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     try:
-        return dict(db.execute("SELECT domain, MAX(founded) FROM company WHERE domain IS NOT NULL "
-                               "AND founded IS NOT NULL GROUP BY domain"))
+        q = _open_sql(db)
+        return dict(db.execute(f"""
+            SELECT d, MAX(f) FROM (SELECT {q['domain']} AS d, {q['founded']} AS f FROM company c {q['join']}
+                                   WHERE {q['kept']})
+            WHERE d IS NOT NULL AND f IS NOT NULL GROUP BY d"""))
     finally:
         db.close()
+
+
+def open_keys() -> tuple[dict[str, str], set[str]]:
+    """(domain -> a name for it, name keys): what the staged sources we may pass on
+    say about companies. A search staged under a domain or a name that only a
+    restricted source gives stages nothing."""
+    domains: dict[str, str] = {}
+    names: set[str] = set()
+    for s in staged_sources():
+        if s in (SOURCE, "websites", "dns_liveness") or s in NOT_REDISTRIBUTED:
+            continue
+        for r in read_staging(s, "company"):
+            n = r.get("name") or ""
+            k = name_key(clean_name(n))
+            if k:
+                names.add(k)
+            d = (r.get("domain") or (r.get("ids") or {}).get("domain") or "").lower()
+            if d and (d not in domains or domains[d] == d) and n:
+                domains[d] = n
+    return domains, names
 
 
 def parse() -> dict[str, int]:
     results = json.loads(_RESULTS.read_text()) if _RESULTS.exists() else {}
     founded = _founded()
     first_round = _first_round()
+    open_domains, open_names = open_keys() if results else ({}, set())
     with StagingWriter(SOURCE) as w:
         for key, r in sorted(results.items()):
+            dom = (r.get("domain") or "").lower()
+            if dom and dom not in open_domains or not dom and name_key(clean_name(r["name"])) not in open_names:
+                continue  # searched for under a domain or name only a restricted source gives
             # the floor comes from dated rounds and the founding year, never from page sightings
             first = first_round.get(r.get("domain") or "") or first_round.get(key)
             h = judge(r.get("rows") or [], r["name"],
                       floor_year(first, founded.get(r.get("domain")), r.get("domain")))
             if not h:
                 continue
-            rec = {"kind": "company", "key": key, "name": r["name"]}
+            # the name searched for, when an open source gives it; else the domain's open name
+            name = r["name"] if name_key(clean_name(r["name"])) in open_names else clean_name(open_domains[dom])
+            rec = {"kind": "company", "key": key, "name": name}
             if r.get("domain"):
                 rec.update(domain=r["domain"], ids={"domain": r["domain"]})
             w.write(rec)
