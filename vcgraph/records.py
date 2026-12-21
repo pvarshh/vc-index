@@ -9,7 +9,8 @@ normalized name + country.
 
 Record kinds and their fields (``None`` = unknown):
 
-firm        key, name, country, city, website, type_hint, founded, aum_usd, ids
+firm        key, name, country, city, website, type_hint, founded, aum_usd, ids,
+            aliases (other names the same firm files under)
 company     key, name, domain, country, city, category, founded,
             funding_total_usd, ids
 investment  firm_key, company_key, date, round_type, round_code,
@@ -28,6 +29,12 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# Sources whose terms forbid passing their data on (no redistribution, personal use
+# only, or permission first). The index uses them for its statistics; nothing that
+# leaves this machine (the database download, the API, the site's company lists)
+# carries their records or values.
+NOT_REDISTRIBUTED = ("crunchbase2013", "500global", "ef", "plugandplay", "sequoia", "accel")
 RAW_DIR = ROOT / "data" / "raw"
 STAGING_DIR = ROOT / "data" / "staging"
 
@@ -65,7 +72,7 @@ _FIELDS: dict[str, dict[str, bool]] = {
     # field -> required?
     "firm": {"key": True, "name": True, "country": False, "city": False,
              "website": False, "type_hint": False, "founded": False,
-             "aum_usd": False, "ids": False},
+             "aum_usd": False, "ids": False, "aliases": False},
     "company": {"key": True, "name": True, "domain": False, "country": False,
                 "city": False, "category": False, "founded": False,
                 "funding_total_usd": False, "ids": False},

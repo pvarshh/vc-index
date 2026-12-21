@@ -46,13 +46,36 @@ project collects itself:
   copy that first shows it, or to today's page, and counts, since it was seen on
   arrival. The earlier copy must list at least 70% as many companies as the
   later one and be at most two years older; against other sources' round
-  dates, 89% of these fall within two years.
+  dates, 89% of these fall within two years. A company already on the earliest
+  copy we have was backed some time before it, so the page gives it no date,
+  unless the company was founded at most two years before that copy (the deal
+  can't predate the company); copies that parse to no companies are ignored. A card whose name doesn't fit
+  the site it links to (an acquirer's, partner's or client's link: "Apple Tree"
+  linking to jnj.com) is left out, as are established companies no source
+  records a venture round in (founded before 1990, or listed and founded before
+  2000). Card text shared by many cards, or a page where most texts fit no
+  link (sectors, cities), is a label: the link names the company. Sites whose
+  robots.txt refuses us are not read from archives either, and the pages of
+  firms whose terms forbid passing their portfolio on (Sequoia, Accel, 500
+  Global, Entrepreneurs First, Plug and Play) are left to those firms'
+  connectors, whose data isn't redistributed.
 - **Our website check** (`websites`): we visit every company's domain. Dead
   means the domain no longer resolves, is parked or for sale, shows only a
   hosting placeholder or a Cloudflare "origin gone" page, says it shut down, or
   no server answers at all (bare domain and www) on two attempts, the second
-  with a 25-second timeout. A redirect to another company counts as moved
-  (usually an acquisition or rename), not dead. No verdict: sites that challenge
+  with a 25-second timeout. A notice counts only when the company is its
+  subject ("Acme is shutting down", "We've been acquired"), not "attack
+  patterns we shut down" or another company's news on the page; an
+  acquisition notice wins over a shutdown notice ("Acme is joining Bigco; the
+  app winds down"). A redirect counts as moved (alive under a new address)
+  only when the new site carries the company's name; one to a domain reseller
+  or registrar, a spam site, a social profile or a form or file host is dead,
+  and one to an unrelated company's site gives no verdict. Each result keeps
+  the final URL, the redirect target and a quote of any notice, and the parse
+  judges them under the current rules, so a rule change applies without
+  visiting the sites again. Results stored before redirect pages were tested
+  for the company's name are judged by the target domain alone. Quotes are
+  stored without email addresses or phone numbers. No verdict: sites that challenge
   bots, whose robots.txt asks AI agents to stay out, that serve only an error or
   a blank page (bot walls do both), or that no longer mention the company
   (flagged as repurposed; renames look the same). A company with a live site on
@@ -81,7 +104,9 @@ project collects itself:
   the years the person was at the firm and after its first venture fund. Of the
   seats at companies that appear on any firm's portfolio page, the firm's own
   page lists 59% of address matches, 61% of name matches and 56% of Form ADV
-  matches (2026-12-21). Platform officers on more than 60 boards and issuers
+  matches (2026-12-21). That check covers only about a fifth (21%) of the seats:
+  the other four in five are at companies no firm's page lists, and nothing
+  public confirms or refutes them. Platform officers on more than 60 boards and issuers
   that are themselves vehicles (SPVs, syndicates, funds, buyout holding
   companies, REITs) are left out. One manager's fund families
   ("Benchmark Capital Partners", "Benchmark Founders' Fund") are one firm when
@@ -198,7 +223,11 @@ python3 -m vcgraph unschedule       # remove both agents
   commit, replaced each time) for GitHub Pages, and every `release_days` the
   database, less the sources in `NOT_REDISTRIBUTED`, goes to the `data-latest`
   release. Needs the GitHub CLI signed in. `python3 -m vcgraph publish` runs it
-  by hand.
+  by hand. One publish runs at a time, and it refuses to push site data that
+  isn't the export `refresh` or `accept` recorded as published. If the static
+  API can't be rebuilt, the site still goes out with the last API build, and
+  the step is reported as failed. A run whose tests fail builds no candidate
+  and deletes any old one, so `accept` has nothing to publish.
 - **archives**, always running (`python3 -m vcgraph archives`): Wayback and
   Common Crawl lookups at the pace those services allow, archive discovery for
   firm sites whose live page shows no portfolio, and new Wayback captures of
@@ -267,9 +296,12 @@ Two kinds of reporting bias are handled explicitly:
   the graph but does not count toward mortality. It counts once an earlier
   archived copy of the page lists it, once it appears after an earlier full
   copy that lacked it, or once another source records the round.
-- **Recent deals by default.** The site ranks deals from 2016 on
-  (`RECENT_FROM`), with its own empirical-Bayes prior; "All years" adds the
-  older deals, most of them from Crunchbase's 2013 and 2015 exports.
+- **Recent deals by default.** The site ranks deals first recorded from 2016
+  on (`RECENT_FROM`): a round dated 2016 or later, a board seat from that year,
+  or a copy of the firm's page from that year that first lists the company. A
+  deal first recorded then may have been made earlier. The period has its own
+  empirical-Bayes prior; "All years" adds the older deals, most of them from
+  Crunchbase's 2013 and 2015 exports.
 
 - **Mortality ratio** O/E, shrunk toward 1 under a Gamma prior fitted by
   empirical Bayes across firms with ten or more companies (posterior mean,

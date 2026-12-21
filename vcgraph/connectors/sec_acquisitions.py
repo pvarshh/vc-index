@@ -97,11 +97,17 @@ def query(name: str) -> str:
                        ("acquisition of", "acquired", "acquire", "merger with", "merger of"))
 
 
+# a dated funding round: not a firm-page sighting (dated when a copy of the page was
+# made, often years after the deal) and not a board seat (dated at a later filing)
+_PUBLIC_ROUND = ("i.date IS NOT NULL AND COALESCE(i.round_key, '') NOT LIKE 'listed:%' "
+                 "AND COALESCE(i.round_key, '') NOT LIKE 'formd:board%'")
+
+
 def candidates(db_path) -> list[dict]:
     """Companies the graph presumes closed, with their first investment year."""
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    rows = db.execute("""
-        SELECT c.id, c.name, c.domain, MIN(substr(i.date, 1, 4)), c.founded
+    rows = db.execute(f"""
+        SELECT c.id, c.name, c.domain, MIN(CASE WHEN {_PUBLIC_ROUND} THEN substr(i.date, 1, 4) END), c.founded
         FROM company c JOIN company_status s ON s.company_id = c.id
         JOIN investment i ON i.company_id = c.id
         WHERE s.status = 'presumed_closed'
@@ -219,6 +225,27 @@ def fetch(refresh: bool = False) -> None:
     print(f"  {n['found']} acquisitions found among {len(todo)} companies", flush=True)
 
 
+def _first_round() -> dict[str, int]:
+    """Company domain, or "name:" + name key -> year of its first dated funding round."""
+    from ..resolve import DB_PATH
+    if not DB_PATH.exists():
+        return {}
+    db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    try:
+        out: dict[str, int] = {}
+        for name, dom, y in db.execute(f"""
+                SELECT c.name, c.domain, MIN(substr(i.date, 1, 4)) FROM investment i
+                JOIN company c ON c.id = i.company_id WHERE {_PUBLIC_ROUND} GROUP BY c.id"""):
+            if not (y and y.isdigit()):
+                continue
+            for k in (dom, "name:" + name_key(clean_name(name or ""))):
+                if k and (k not in out or int(y) < out[k]):
+                    out[k] = int(y)
+        return out
+    finally:
+        db.close()
+
+
 def _founded() -> dict[str, int]:
     """Company domain -> founding year, from the resolved graph when there is one."""
     from ..resolve import DB_PATH
@@ -235,10 +262,13 @@ def _founded() -> dict[str, int]:
 def parse() -> dict[str, int]:
     results = json.loads(_RESULTS.read_text()) if _RESULTS.exists() else {}
     founded = _founded()
+    first_round = _first_round()
     with StagingWriter(SOURCE) as w:
         for key, r in sorted(results.items()):
+            # the floor comes from dated rounds and the founding year, never from page sightings
+            first = first_round.get(r.get("domain") or "") or first_round.get(key)
             h = judge(r.get("rows") or [], r["name"],
-                      floor_year(r.get("first"), founded.get(r.get("domain")), r.get("domain")))
+                      floor_year(first, founded.get(r.get("domain")), r.get("domain")))
             if not h:
                 continue
             rec = {"kind": "company", "key": key, "name": r["name"]}

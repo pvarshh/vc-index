@@ -10,10 +10,21 @@ sources you use. Our own measurements and compilations (the website and DNS chec
 the portfolio-page readings, the SEC acquisition matches and the curated failures)
 are released under CC BY 4.0: cite "VC Index".
 
-**Left out of the download.** These sources' terms forbid passing their data on (no
-redistribution, personal use only, or permission first): `crunchbase2013`, `500global`, `ef`, `plugandplay`, `sequoia`, `accel`.
-The released database and the static API (`/api/v1/` on the site) omit their rows; the index on the website still uses them,
-showing only the statistics derived from them.
+**Left out of everything we publish, record by record.** These sources' terms forbid passing
+their data on (no redistribution, personal use only, or permission first): `crunchbase2013`,
+`500global`, `ef`, `plugandplay`, `sequoia`, `accel`.
+
+- The released database and the static API (`/api/v1/` on the site) omit their rows. A company
+  or investor only they record is left out; one other sources also record keeps only the other
+  sources' values (name, city, founding year, status).
+- The VC Index on the website uses them in its calculations. What it shows from them: each
+  investor's name with its statistics (companies counted, failures, expected failures, exits,
+  ratios and intervals, money raised by failed companies, the years of its deals), and totals.
+  It names no company because of them: a company appears by name in a firm's failures or exits
+  only when another source records both the investment and the outcome. The rest are counted
+  ("N more come from sources whose terms don't let us name them").
+- The general crawl of firms' websites (`portfolios`) skips the sites of Sequoia, Accel, 500
+  Global, Entrepreneurs First and Plug and Play.
 
 Facts about companies and investors were read from public pages and filings. If you
 run one of these sources and want something corrected or removed, open an issue.

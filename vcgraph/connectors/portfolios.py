@@ -57,6 +57,11 @@ SKIP_TYPES = {"corporate_vc", "lender", "bank", "government", "university", "cro
               "hedge_fund", "asset_manager"}
 MIN_COMPANIES = 5
 MAX_UNCURATED = 3000
+# Sites of firms whose own terms forbid passing their portfolio on: their dedicated
+# connectors (sequoia, accel, global500, ef, plugandplay) read them under those
+# terms, and this crawl, whose output is redistributed, leaves them alone.
+RESTRICTED_SITES = {"sequoiacap.com", "accel.com", "500.co", "joinef.com", "plugandplaytechcenter.com"}
+INCUMBENT_BEFORE = 1990  # founded before this and never venture-funded: an acquirer, client or partner
 WB_CAPTURES = 4  # archived copies per portfolio page
 MAX_DETAIL = 300
 MAX_PAGES = 15
@@ -139,8 +144,50 @@ _IMAGE_NAME = re.compile(r"\.(png|jpe?g|gif|svg|webp)\b|\blogo\b|^(img|image|dsc
 
 def good_name(name: str, d: str) -> str:
     name = (name or "").strip()
-    bad = not name or _LABEL.match(name) or _BAD_NAME.match(name) or _IMAGE_NAME.search(name)
+    bad = (not name or _LABEL.match(name) or _BAD_NAME.match(name) or _IMAGE_NAME.search(name)
+           or _EXIT_LABEL.match(name) or re.match(r"^\(?(nasdaq|nyse|lse|tsx|asx|coin)\s*:", name, re.I))
     return domain_name(d) if bad else name
+
+
+def names_domain(name: str, d: str) -> bool:
+    """Could the card's name be the linked site's? They share a word, one holds the
+    other, the spelling is close ('Appellis', apellis.com) or the initials spell the
+    domain. A card naming one company and linking another is an acquirer's, a
+    partner's or a client's link ('Apple Tree' -> jnj.com), so it is left out.
+    A name in a script without Latin letters can't be compared and is kept."""
+    import difflib
+    import unicodedata
+    if any(ord(ch) > 0x2fff for ch in name):
+        return True
+    label = re.sub(r"[^a-z0-9]", "", d.split(".")[0].lower())
+    words = re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower())
+    cn = "".join(words)
+    if len(cn) < 2 or len(label) < 2 or name == domain_name(d):
+        return True
+    if cn in label or label in cn:
+        return True
+    if any(len(w) >= 3 and (w in label or label in w) for w in words):
+        return True
+    if len(words) >= 2 and label.startswith("".join(w[0] for w in words)):
+        return True
+    return difflib.SequenceMatcher(None, cn, label).ratio() >= 0.8
+
+
+def label_cards(cards: dict[str, str]) -> set[str]:
+    """Domains whose card text is a label, not the company's name: text shared by
+    three or more cards ('Go to Project', 'world', a sector), or every card on a
+    page where most texts fit no link (sectors, cities, deal sizes). The link
+    names the company there; a mismatch elsewhere on a page of real names is an
+    acquirer's or partner's link."""
+    names = {d: (json.loads(n)["name"] if n.startswith("{") else n).strip()
+             for d, n in cards.items() if not d.startswith("name:")}
+    repeated = Counter(n.lower() for n in names.values())
+    out = {d for d, n in names.items() if repeated[n.lower()] >= 3 or re.fullmatch(r"[\d\s.,$€£%+#-]+", n)}
+    rest = {d: n for d, n in names.items() if d not in out}
+    misfits = sum(not names_domain(good_name(n, d), d) for d, n in rest.items())
+    if rest and misfits > 0.5 * len(rest):
+        out |= set(rest)
+    return out
 
 
 def clean_names(names: dict[str, str], firm: str) -> dict[str, str]:
@@ -210,7 +257,22 @@ def venture_domains() -> set[str]:
     """Domains of companies other sources record a funding round in: the test of
     whether a crawled page lists startups at all, rather than members, clients,
     a corporation's own brands or a buyout firm's holdings."""
-    out: set[str] = set()
+    return known_domains()[0]
+
+
+FOUNDED_SLACK = 2  # years between founding and the first copy listing it that still date the deal
+
+
+def known_domains() -> tuple[set[str], set[str], dict[str, int]]:
+    """(venture, incumbent): domains other sources record a funding round in, and
+    those of established companies no source records one in: founded before
+    INCUMBENT_BEFORE, or listed on an exchange and founded before 2000. AT&T, 3M,
+    McDonald's on a page are a firm's partners, clients or acquirers, not its bets.
+    A listed company founded later, or in an unknown year, may be one the firm
+    backed before its IPO (Braze, Edgewise), so it stays."""
+    venture: set[str] = set()
+    founded: dict[str, int] = {}
+    listed: set[str] = set()
     for src in staged_sources():
         if src in (SOURCE, "dns_liveness", "websites", "curated"):
             continue
@@ -219,11 +281,17 @@ def venture_domains() -> set[str]:
             d = registrable(c.get("domain") or (c.get("ids") or {}).get("domain"))
             if d:
                 dom[c["key"]] = d
+                f = c.get("founded")
+                if isinstance(f, int) and f > 1600:
+                    founded[d] = min(founded.get(d, f), f)
+                if (c.get("ids") or {}).get("ticker"):
+                    listed.add(d)
         for i in read_staging(src, "investment"):
             d = dom.get(i.get("company_key"))
             if d:
-                out.add(d)
-    return out
+                venture.add(d)
+    incumbent = {d for d, y in founded.items() if y < INCUMBENT_BEFORE or (y < 2000 and d in listed)}
+    return venture, incumbent - venture, founded
 
 
 def duplicate_sites(hosts: dict[str, set[str]], curated: set[str]) -> set[str]:
@@ -273,6 +341,8 @@ def seeds() -> dict[str, dict]:
     # Firms with their own connector are crawled too: the connector reads today's
     # listing, but only this crawl reads the archived copies of the firm's page,
     # which date its listings and show what it took down.
+    for d in RESTRICTED_SITES:
+        out.pop(d, None)
     for src in staged_sources():
         if src in (SOURCE, "dns_liveness", "curated"):
             continue
@@ -282,7 +352,7 @@ def seeds() -> dict[str, dict]:
             if f.get("type_hint") in SKIP_TYPES or _PROPERTY.search(f.get("name") or ""):
                 continue
             d = registrable(f.get("website") or (f.get("ids") or {}).get("domain"))
-            if not d or d in out:
+            if not d or d in out or d in RESTRICTED_SITES:
                 continue
             ids = {k: v for k, v in (f.get("ids") or {}).items() if k in ("crunchbase", "wikidata", "sec_crd")}
             out[d] = {"firm": f["name"], "website": f.get("website") or f"https://{d}", "domain": d,
@@ -941,7 +1011,7 @@ def commoncrawl_from_files() -> int:
     for p in sites_dir.glob("*.json"):
         res = load_json(p)
         d = res.get("site_seed") or p.stem
-        if res.get("portfolio_urls") and not (cc_dir / f"{d}.json").exists():
+        if res.get("portfolio_urls") and archivable(d, res) and not (cc_dir / f"{d}.json").exists():
             jobs.append((sum(len(v) for v in res["pages"].values()), d, res))
     jobs.sort(reverse=True)
 
@@ -996,7 +1066,7 @@ def _fetch_commoncrawl(sites_dir: Path, cc_dir: Path, only: set[str]) -> int:
     for p in sites_dir.glob("*.json"):
         res = load_json(p)
         d = res.get("site_seed") or p.stem
-        if res.get("portfolio_urls") and (not only or d in only) and not (cc_dir / f"{d}.json").exists():
+        if res.get("portfolio_urls") and archivable(d, res) and (not only or d in only) and not (cc_dir / f"{d}.json").exists():
             jobs.append((sum(len(v) for v in res["pages"].values()), d, res))
     jobs.sort(reverse=True)
     print(f"  common crawl: {len(jobs)} portfolio pages, crawls {sorted(crawls)}", flush=True)
@@ -1087,9 +1157,9 @@ def fetch(refresh: bool = False) -> None:
         old = load_json(dest) if dest.exists() else None
         if old and not res["pages"]:
             age = (dt.date.today() - dt.date.fromisoformat(old.get("fetched") or "2000-01-01")).days
-            if old.get("pages") and age < KEEP_DAYS:
+            if old.get("pages") and age < KEEP_DAYS and res.get("error") != "robots":
                 continue  # the site failed today: keep the last crawl that found its portfolio
-            if old.get("portfolio_urls") and not res.get("portfolio_urls"):
+            if old.get("portfolio_urls") and not res.get("portfolio_urls") and res.get("error") != "robots":
                 res["portfolio_urls"] = old["portfolio_urls"]  # archive discovery still holds
                 res.pop("wb_pending", None)
         save_json(dest, res)
@@ -1147,6 +1217,12 @@ def _safe_crawl(seed: dict) -> dict:
     return res
 
 
+def archivable(d: str, res: dict) -> bool:
+    """A site whose archived copies we may read: not one whose robots.txt refuses
+    us today, nor one of a firm whose terms forbid passing its portfolio on."""
+    return res.get("error") != "robots" and d not in RESTRICTED_SITES
+
+
 def _fetch_wayback(sites_dir: Path, wb_dir: Path, refresh: bool, only: set[str]) -> int:
     """Look up archived copies of each portfolio page; returns how many sites are left."""
     jobs = []
@@ -1155,7 +1231,7 @@ def _fetch_wayback(sites_dir: Path, wb_dir: Path, refresh: bool, only: set[str])
         d = res.get("site_seed") or p.stem
         wb = wb_dir / f"{d}.json"
         stale = wb.exists() and time.time() - wb.stat().st_mtime > ARCHIVE_RECHECK_DAYS * 86400
-        if res.get("portfolio_urls") and (not only or d in only) and (refresh or stale or not wb.exists()):
+        if res.get("portfolio_urls") and archivable(d, res) and (not only or d in only) and (refresh or stale or not wb.exists()):
             jobs.append((sum(len(v) for v in res["pages"].values()), d, res))
     jobs.sort(reverse=True)  # biggest portfolios first
     print(f"  wayback: {len(jobs)} portfolio pages to look up", flush=True)
@@ -1185,7 +1261,7 @@ def parse(refresh: bool = False) -> dict:
     sites_dir = raw_dir(SOURCE) / "sites"
     wb_dir = raw_dir(SOURCE) / "wayback"
     all_seeds = seeds()
-    firm_domains = {d for d, s in all_seeds.items() if s.get("type") not in ("corporate_vc",)}
+    firm_domains = {d for d, s in all_seeds.items() if s.get("type") not in ("corporate_vc",)} | RESTRICTED_SITES
     year_now = dt.date.today().year
     yc_names: dict[str, str | None] = {}
     for c in read_staging("yc", "company") if "yc" in staged_sources() else []:
@@ -1193,7 +1269,7 @@ def parse(refresh: bool = False) -> dict:
         if k and c.get("domain"):
             yc_names[k] = None if k in yc_names else c["domain"]  # ambiguous names match nothing
     today = dt.date.today().isoformat()
-    venture = venture_domains()
+    venture, incumbent, founded = known_domains()
     hosts: dict[str, set[str]] = {}
     for p in sites_dir.glob("*.json"):
         res = load_json(p)
@@ -1202,12 +1278,33 @@ def parse(refresh: bool = False) -> dict:
     dupes = duplicate_sites(hosts, {d for d, s in all_seeds.items() if s.get("curated")})
     dropped: Counter = Counter()
     stats: Counter = Counter()
+
+    left_out: set[str] = set()  # this page's cards left out: they still count in the test of the page
+
+    def listable(name: str, d: str) -> bool:
+        """A card for a company the firm backed: its name fits the link, and the link
+        isn't an established company's (a partner, client or acquirer)."""
+        if d.startswith("name:"):
+            return True
+        if d in incumbent:
+            stats["cards for established companies, left out"] += 1
+            left_out.add(d)
+            return False
+        if not names_domain(good_name(name, d), d):
+            stats["cards whose name isn't the linked site's, left out"] += 1
+            left_out.add(d)
+            return False
+        return True
+
     with StagingWriter(SOURCE) as w:
         written: set[str] = set()
         exited: set[str] = set()
         for p in sorted(sites_dir.glob("*.json")):
             res = load_json(p)
             seed_d = res.get("site_seed") or p.stem
+            if seed_d in RESTRICTED_SITES or res.get("moved_to") in RESTRICTED_SITES:
+                dropped["a firm whose terms forbid passing its portfolio on"] += 1
+                continue
             if seed_d not in all_seeds and _PROPERTY.search(res.get("firm") or ""):
                 continue  # crawled before property managers were left out
             if seed_d in dupes:
@@ -1221,25 +1318,34 @@ def parse(refresh: bool = False) -> dict:
                 continue
             live: dict[str, str] = {}
             batch: dict[str, str] = {}
+            left_out.clear()
             exits: dict[str, tuple[str, str, str | None]] = {}  # domain -> (status, as of, page)
             for page in pages.values():
                 if _PARK_HOSTS.intersection(page):
                     continue  # the firm's domain now sells domains: a list of them, not a portfolio
+                labels = label_cards(page)
                 for d, name in list(page.items()):
                     if d.startswith("name:"):
                         d = yc_names.get(name_key(name)) if seed.get("match") == "yc" else None
                         if not d:
                             continue
-                    if name.startswith("{"):  # rows with extra fields: an adapter's batch, the page's exit label
-                        row = json.loads(name)
-                        name, batch[d] = row["name"], row.get("batch") or ""
+                    row = json.loads(name) if name.startswith("{") else None
+                    if row:  # rows with extra fields: an adapter's batch, the page's exit label
+                        name = row["name"]
+                    if spam_link(name, d):
+                        continue
+                    if d in labels:
+                        name = ""  # the link names the company
+                    if not listable(name, d):
+                        continue
+                    if row:
+                        batch[d] = row.get("batch") or ""
                         if row.get("exit"):
                             exits.setdefault(d, (row["exit"], today, res.get("pages") and next(iter(res["pages"]))))
-                    if not spam_link(name, d):
-                        live.setdefault(d, good_name(name, d))
+                    live.setdefault(d, good_name(name, d))
             caps = {}
             for arch in (wb_dir, raw_dir(SOURCE) / "commoncrawl"):
-                if (arch / f"{seed_d}.json").exists():
+                if (arch / f"{seed_d}.json").exists() and res.get("error") != "robots":
                     caps.update(load_json(arch / f"{seed_d}.json"))
             first: dict[str, int] = {}
             seen: dict[str, str] = {}
@@ -1248,28 +1354,36 @@ def parse(refresh: bool = False) -> dict:
             caps = {ts: comp for ts, comp in caps.items() if not _PARK_HOSTS.intersection(comp)}
             for ts, comp in sorted(caps.items()):
                 sizes[ts] = 0
+                labels = label_cards(comp)
                 for d, name in comp.items():
-                    if name.startswith("{"):
-                        row = json.loads(name)
+                    row = json.loads(name) if name.startswith("{") else None
+                    if row:
                         name = row["name"]
-                        if row.get("exit"):
-                            exits.setdefault(d, (row["exit"], f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}",
-                                                 f"https://web.archive.org/web/{ts}/{seed_d}"))
                     if spam_link(name, d):
                         continue
+                    if d in labels:
+                        name = ""
+                    if not listable(name, d):
+                        continue
+                    if row and row.get("exit"):
+                        exits.setdefault(d, (row["exit"], f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}",
+                                             f"https://web.archive.org/web/{ts}/{seed_d}"))
                     sizes[ts] += 1
                     first.setdefault(d, int(ts[:4]))
                     seen.setdefault(d, ts)
                     names.setdefault(d, good_name(name, d))
+            # a copy that parsed to no companies (a script-drawn page, a redesign) says
+            # nothing: it neither dates the next copy's companies nor opens the record
+            sizes = {ts: n for ts, n in sizes.items() if n}
             # a removal only counts when today's page is a full listing, not a stub or a
             # JS shell that shows a fraction of what the archived copies did
-            biggest = max((len(c) for c in caps.values()), default=0)
+            biggest = max(sizes.values(), default=0)
             everything = clean_names({**names, **live}, seed["firm"])
             if len(everything) < MIN_COMPANIES:
                 continue
             if len(everything) > MAX_UNCURATED and not curated:
                 continue  # thousands of links: a directory or a domain marketplace, not a portfolio
-            if not curated and sum(d in venture for d in everything) < MIN_KNOWN * len(everything):
+            if not curated and sum(d in venture for d in everything) < MIN_KNOWN * len(everything.keys() | left_out):
                 dropped["no startups other sources know"] += 1
                 continue
             if not plausible_exits(exits, len(everything)):
@@ -1293,14 +1407,19 @@ def parse(refresh: bool = False) -> dict:
                 archived = d in first and first[d] < year_now
                 gone = archived and d not in live and len(live) >= max(MIN_COMPANIES, biggest // 2)
                 entered = entry_year(seen.get(d), sizes, len(live), year_now)
+                # dated only when the date is known: a YC batch, or the copy in which the
+                # company appeared after an earlier full copy without it. One on the first
+                # copy we have was invested in some time before it: no date.
                 year = None
                 m = re.fullmatch(r"[A-Z](\d{2})", batch.get(d, ""))
                 if m:
                     year = min(2000 + int(m.group(1)), year_now)
                 elif entered:
                     year = entered
-                elif caps:
-                    year = first.get(d, year_now)
+                elif archived and d in founded and 0 <= first[d] - founded[d] <= FOUNDED_SLACK:
+                    # a company founded shortly before the first copy that lists it: the
+                    # deal can't predate the company, so the copy's year is close
+                    year = first[d]
                 if entered and not archived:
                     stats["listed since an earlier full copy"] += 1
                 if d not in written:

@@ -6,19 +6,47 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-_LEGAL = re.compile(
-    r"\b(l\.?l\.?c|inc|incorporated|corp|corporation|co|company|l\.?p|ltd|limited|"
-    r"gmbh|ag|s\.?a|s\.?a\.?s|b\.?v|n\.?v|plc|pte|pty|llp|ab|oy|as|kk|spa|srl)\b\.?",
+# A legal form at the end of a name, with the punctuation around it ('..., L.L.C.',
+# ' Co., Ltd'). Only at the end: 'KK Fund', 'Ag Fund' and 'Company Ventures' are names.
+_LEGAL_TAIL = re.compile(
+    r"[\s,.;(]*\b(l\.?l\.?c|inc|incorporated|corp|corporation|co|company|l\.?p|ltd|limited|"
+    r"gmbh|ag|s\.?a|s\.?a\.?s|s\.p\.a|s\.r\.l|b\.?v|n\.?v|plc|pte|pty|llp|ab|oy|as|kk|spa|srl)\b[\s.,;)]*$",
 )
+
+
+def _strip_legal_tail(s: str) -> str:
+    while True:
+        m = _LEGAL_TAIL.search(s)
+        if not m or not re.search(r"[a-z0-9]", s[:m.start()]):
+            return s  # nothing left before it: the legal word is the name
+        s = s[:m.start()]
+
+
+_LEGAL_FOLDS = {"corporation": "co", "corp": "co", "company": "co", "incorporated": "inc", "limited": "ltd"}
+_LEGAL_FOLD = re.compile(r"(?<=\S\s)(corporation|corp|company|incorporated|limited)\b")  # not a first word
+_STATE_TAIL = re.compile(r"\s*/[a-z]{2,3}/?\s*$")  # SEC filers' state: 'ELITE PHARMACEUTICALS INC /NV/'
+
+
+def strip_marks(s: str) -> str:
+    """Trademark signs, which NFKD would spell out ('ClearView™ Audio')."""
+    return re.sub("[\u2122\u00ae\u00a9\u2120]", "", s)
 
 
 def name_key(name: str) -> str:
     """Normalize a firm/company name for matching: case, accents, punctuation,
-    legal suffixes. 'Kleiner Perkins Caufield & Byers, LLC' -> 'kleinerperkinscaufieldbyers'."""
-    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    legal suffixes at the end. 'Kleiner Perkins Caufield & Byers, LLC' -> 'kleinerperkinscaufieldbyers'."""
+    s = unicodedata.normalize("NFKD", strip_marks(name)).encode("ascii", "ignore").decode().lower()
+    s = _strip_legal_tail(_STATE_TAIL.sub("", s))
+    # a legal word inside a name is kept, one spelling of it: 'Aviation Industry
+    # Corp. of China' is 'Aviation Industry Corporation of China'
+    s = _LEGAL_FOLD.sub(lambda m: _LEGAL_FOLDS[m.group(1)], s)
+    # 'The Charles Schwab Corporation'; not 'The Engine', whose 'The' is the name
+    s = re.sub(r"^\s*the\s+(?=\S+\s+\S)", "", s)
     s = s.replace("&", " and ")
-    s = _LEGAL.sub(" ", s)
+    s = re.sub(r"(?<=[a-z0-9])\s*\+\s*(?=[a-z0-9])", " and ", s)  # 'Cut+Dry' is 'Cut & Dry'
     s = re.sub(r"\band\b", " ", s)
+    # symbols that are the name: '@Ventures' and 'Fund+' are not 'Ventures' and 'Fund'
+    s = s.replace("@", "at").replace("+", "plus")
     return re.sub(r"[^a-z0-9]", "", s)
 
 
@@ -57,6 +85,9 @@ _LEGAL_WORDS = frozenset("""llc lp llp lllp inc incorporated ltd limited co corp
 gmbh ag sa bv plc pte pty kg""".split())
 _MGMT_WORDS = frozenset("""management managers manager advisors advisers advisor adviser gp operations
 the of and""".split())
+# legal forms that are also words ('as', 'spa'): dropped only at the end of a name
+# ('Healthcap VII Advisor AB')
+_LEGAL_TAIL_WORDS = frozenset("ab as oy aps nv sas spa ltda".split())
 
 
 def firm_strict_key(name: str) -> str:
@@ -65,6 +96,8 @@ def firm_strict_key(name: str) -> str:
     s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
     s = re.sub(r"\b([a-z])\.(?=[a-z]\b|[a-z]\.)", r"\1", s)  # 'l.l.c' -> 'llc'
     words = re.findall(r"[a-z0-9]+", s.replace("&", " "))
+    while len(words) > 1 and words[-1] in (_LEGAL_TAIL_WORDS | _LEGAL_WORDS | _MGMT_WORDS):
+        words.pop()
     return " ".join(_BRAND_CLASS.get(w, w) for i, w in enumerate(words)
                     if w not in _LEGAL_WORDS and w not in _MGMT_WORDS
                     and not (i and _NUMERAL.match(w) and (len(w) > 1 or w.isdigit())))
@@ -88,7 +121,8 @@ _GENERIC_HOSTS = {
     "sites.google.com", "wordpress.com", "blogspot.com", "tumblr.com",
     "youtube.com", "instagram.com", "apple.com", "itunes.apple.com",
     "play.google.com", "wix.com", "squarespace.com", "about.me", "t.co",
-    "bit.ly", "goo.gl",
+    "bit.ly", "goo.gl", "spotify.com", "linktr.ee", "substack.com", "notion.site",
+    "carrd.co", "webflow.io", "calendly.com",
 }
 
 
@@ -211,7 +245,10 @@ def display_name(names: list[str | None], firm: bool = False) -> str | None:
     cands = [" ".join(fix_mojibake(n).split()) for n in names if n and n.strip()]
     if not cands:
         return None
-    best = min(range(len(cands)), key=lambda i: (bool(_LEGAL_TAIL_DISPLAY.search(cands[i])),
+    # a bare domain ("qfactor.com", a portfolio card with no name) is the last resort
+    domainish = lambda c: bool(re.fullmatch(r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}", c.lower()))
+    best = min(range(len(cands)), key=lambda i: (domainish(cands[i]),
+                                                 bool(_LEGAL_TAIL_DISPLAY.search(cands[i])),
                                                  _shouting(cands[i]), i))
     n = cands[best]
     m = _LEGAL_TAIL_DISPLAY.search(n)

@@ -14,7 +14,7 @@ from pathlib import Path
 from vcgraph.connectors import curated
 from vcgraph.normalize import name_key
 from vcgraph.resolve import DB_PATH
-from vcgraph.records import ROOT
+from vcgraph.records import NOT_REDISTRIBUTED, ROOT
 
 from . import stats
 from .index import MODES, RECENT_FROM, compute
@@ -53,6 +53,95 @@ def _r(x: float | None, nd: int = 3):
     return None if x is None else round(x, nd)
 
 
+SELF_BENCH = ("Most companies tracked the way its companies are tracked are its own, so it has no "
+              "independent peer group: with them in, it is compared with itself; without them, with "
+              "investors who picked among its companies later.")
+MIN_YC_PICKS = 10  # public YC picks a firm needs before its own picking rate adjusts the expectation
+
+
+def nb_cdf(k: int, shape: float, rate: float, e: float) -> float:
+    """P(X <= k) when X ~ Poisson(e * m) and the multiplier m ~ Gamma(shape, rate):
+    a negative binomial, so the uncertainty in m widens the test."""
+    if k < 0:
+        return 0.0
+    p = rate / (rate + e)
+    total, term = 0.0, p ** shape
+    for i in range(k + 1):
+        total += term
+        term *= (i + shape) / (i + 1) * (1 - p)
+    return min(1.0, total)
+
+
+INDISTINCT_SPREAD = 0.10  # middle 90% of ranked firms' ratios narrower than this: no ranking
+
+
+def indistinct(res: dict) -> dict:
+    """Views in which the data can't tell firms apart (the fitted prior swamps
+    every firm's own record): {"all"|"rec": {mode: bool}}. index.compute may say
+    so itself; otherwise judge by the spread of the fitted pool's ratios."""
+    if isinstance(res.get("indistinct"), dict) and isinstance(res.get("recent_indistinct"), dict):
+        return {"all": res["indistinct"], "rec": res["recent_indistinct"]}
+    out = {}
+    for span, per in (("all", res.get("firms") or {}), ("rec", res.get("recent") or {})):
+        out[span] = {}
+        for mode in MODES:
+            means = sorted(m[mode]["mean"] for m in per.values()
+                           if m.get("n", 0) >= 25 and m.get(mode, {}).get("mean") is not None)
+            if len(means) < 20:
+                out[span][mode] = False
+                continue
+            lo, hi = means[int(0.05 * len(means))], means[int(0.95 * len(means)) - 1]
+            out[span][mode] = hi - lo < INDISTINCT_SPREAD
+    return out
+
+
+def open_view(db: sqlite3.Connection):
+    """What may be shown record by record: company values and statuses without the
+    sources whose terms forbid passing them on, the (firm, company) links another
+    source records, and the companies only those sources know. Uses the resolver's
+    company_open / status_open / release_drop tables when the graph has them."""
+    from vcgraph.resolve import resolve_status
+    have = {n for n, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    q = ",".join("?" * len(NOT_REDISTRIBUTED))
+    co = {cid: dict(name=n, country=c, category=(cat or "").split("|")[0] or None, total=ft, domain=dom,
+                    founded=fo)
+          for cid, n, c, cat, ft, dom, fo in db.execute(
+              "SELECT id, name, country, category, funding_total_usd, domain, founded FROM company_open")} \
+        if "company_open" in have else {}
+    if "release_drop" in have:
+        dropped = {i for i, in db.execute("SELECT id FROM release_drop WHERE kind = 'c'")}
+    else:
+        gone = set(NOT_REDISTRIBUTED)
+        dropped = {cid for cid, src in db.execute("SELECT id, sources FROM company")
+                   if src and set(src.split(",")) <= gone}
+    status: dict[str, dict | None] = {}
+    if "status_open" in have:
+        for cid, st, b, src, d, rs in db.execute(
+                "SELECT company_id, status, basis, source, date, reported_status FROM status_open"):
+            status[cid] = None if st is None else dict(status=st, basis=b, source=src, date=d, reported=rs)
+    else:
+        outs: dict[str, list[dict]] = defaultdict(list)
+        touched = {c for c, in db.execute(f"SELECT DISTINCT company_id FROM outcome WHERE source IN ({q})",
+                                         NOT_REDISTRIBUTED)}
+        for cid, src, st, b, as_of, d in db.execute(
+                f"SELECT company_id, source, status, basis, as_of, date FROM outcome WHERE source NOT IN ({q})",
+                NOT_REDISTRIBUTED):
+            if cid in touched:
+                outs[cid].append({"source": src, "status": st, "basis": b, "as_of": as_of or "", "date": d})
+        for cid in touched:
+            o = outs.get(cid)
+            if not o:
+                status[cid] = None
+                continue
+            best = resolve_status(o)
+            rep = resolve_status([x for x in o if x["basis"] == "reported"])
+            status[cid] = dict(status=best["status"], basis=best["basis"], source=best["source"],
+                               date=best.get("date"), reported=rep["status"] if rep else None)
+    pairs = set(db.execute(f"SELECT DISTINCT firm_id, company_id FROM investment WHERE source NOT IN ({q})",
+                           NOT_REDISTRIBUTED))
+    return co, status, pairs, dropped
+
+
 def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     db = sqlite3.connect(db_path)
     db.execute("PRAGMA temp_store = MEMORY")  # sorts and temp tables in memory, not beside the graph
@@ -80,12 +169,25 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
         if cid not in checked or _RANK[v] > _RANK[checked[cid][0]]:
             checked[cid] = (v, d)
 
+    # record-level output (company rows, lists of names) uses only redistributable sources
+    open_co, open_status, open_pairs, dropped = open_view(db)
+
+    def ocompany(cid: str) -> dict:
+        return open_co.get(cid, company[cid])
+
+    def ostatus(cid: str) -> dict:
+        s = open_status.get(cid, status.get(cid, {}))
+        return s if s is not None else {}
+
+    def nameable(fid: str | None, cid: str) -> bool:
+        return cid not in dropped and (fid is None or (fid, cid) in open_pairs)
+
     co_index: dict[str, int] = {}
     co_rows: list[list] = []
 
     def co(cid: str) -> int:
         if cid not in co_index:
-            c, s = company[cid], status.get(cid, {})
+            c, s = ocompany(cid), ostatus(cid)
             co_index[cid] = len(co_rows)
             co_rows.append([c["name"], c["country"], c["category"],
                             int(c["total"]) if c["total"] else None,
@@ -127,13 +229,21 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
         dead = [h for h in chk if is_dead(h)]
         o, e, n = yc_oe(now)
         # the firm may simply pick better YC companies than average: scale the
-        # expectation by how its YC picks in public records have fared
-        ro, re_, rn = yc_oe(res["holdings"].get(fid, []))
-        pick = (ro + 3) / (re_ + 3)
+        # expectation by how its YC picks in public records have fared, using only
+        # picks its page doesn't list (the listed ones are what is being tested).
+        # The scale is itself uncertain, so the odds come from a negative binomial;
+        # with fewer than MIN_YC_PICKS such picks there is no scaling at all.
+        listed_now = {h.company_id for h in now}
+        ro, re_, rn = yc_oe([h for h in res["holdings"].get(fid, []) if h.company_id not in listed_now])
+        if rn >= MIN_YC_PICKS:
+            pick = (ro + 3) / (re_ + 3)
+            p_gap = nb_cdf(o, ro + 3, re_ + 3, e)
+        else:
+            pick, p_gap = 1.0, stats.poisson_cdf(o, e)
         e_adj = e * pick
         gchk = [h for h in gone if h.company_id in checked or h.tracker == "yc"]
         return {"listed": len(now), "checked": len(chk), "dead": dead,
-                "hid": [o, round(e_adj, 2), round(stats.poisson_cdf(o, e_adj), 6), n, round(e, 2), rn, round(pick, 2)] if n >= 10 else None,
+                "hid": [o, round(e_adj, 2), round(p_gap, 6), n, round(e, 2), rn, round(pick, 2)] if n >= 10 else None,
                 "gone": [len(gone), len(gchk), sum(map(is_dead, gchk))] if gone else None}
 
     pages = {fid: page_stats(fid) for fid, hs in res["page_holdings"].items() if len(hs) >= 10}
@@ -165,6 +275,17 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
                         for k in (*MODES, "exits")}}
     cap = lambda lst: sum(company[h.company_id]["total"] or 0 for h in lst)
 
+    fid_of = [None]  # the firm period() is describing
+
+    def dead_ref(fid: str, h, reported: int) -> int:
+        """The company row of a death the redistributable sources support too, else -1."""
+        cid = h.company_id
+        if not nameable(fid, cid):
+            return -1
+        s = ostatus(cid)
+        ok = s.get("reported") == "closed" if reported else s.get("status") in ("closed", "presumed_closed")
+        return co(cid) if ok else -1
+
     def period(m: dict, hs: list) -> dict:
         """A firm's numbers over one span of deal years."""
         years = [h.year for h in hs if h.year]
@@ -176,19 +297,30 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
             p = m[mode]
             packed[mode[0]] = [p["o"], _r(p["e"], 2), _r(p["mean"]), _r(p["lo"]), _r(p["hi"]), _r(p["p_worse"], 4)]
         x = m["exits"]
+        if m.get("selfbench"):  # its own companies are most of its peer group: counts, no ratio
+            for k in packed:
+                packed[k][1:] = [None] * (len(packed[k]) - 1)
         return {
+            "why": SELF_BENCH if m.get("selfbench") else None,
+            "self": _r(m.get("self_share"), 2),
             "n": m["n"], "y": [min(years), max(years)] if years else None,
-            **packed, "x": [x["o"], _r(x["e"], 2), _r(x["mean"])],
+            **packed, "x": [x["o"], None, None] if m.get("selfbench") else [x["o"], _r(x["e"], 2), _r(x["mean"])],
             "cap": [int(cap(dead_r)), int(cap(dead_r) + cap(dead_b))],
-            "dead": [[co(h.company_id), h.year, h.stage] for h in
-                     sorted(dead_r + dead_b, key=lambda h: -(company[h.company_id]["total"] or 0))],
+            # every death stays in the list (the death-years chart counts them); one
+            # only a left-out source supports is listed without its name (-1)
+            "dead": [[dead_ref(fid_of[0], h, r), h.year, h.stage, r] for h, r in
+                     sorted([(h, 1) for h in dead_r] + [(h, 0) for h in dead_b],
+                            key=lambda x: -(ocompany(x[0].company_id)["total"] or 0))],
             "wins": [co(h.company_id) for h in
-                     sorted(wins, key=lambda h: -(company[h.company_id]["total"] or 0))[:60]],
+                     sorted((h for h in wins if nameable(fid_of[0], h.company_id)
+                             and ostatus(h.company_id).get("status") in ("ipo", "acquired")),
+                            key=lambda h: -(ocompany(h.company_id)["total"] or 0))[:60]],
             "nwins": len(wins),
             "trk": round(sum(h.tracker != "untracked" for h in hs) / len(hs), 3) if hs else 0,
         }
 
     for fid in firm_ids:
+        fid_of[0] = fid
         m, f = res["firms"].get(fid) or empty, firms[fid]
         hs = res["holdings"].get(fid, [])
         regs = Counter(region(h.country) for h in hs if h.country)
@@ -204,7 +336,9 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
             "nl": res["listed"].get(fid, 0),
             "pg": [pg["listed"], pg["checked"], len(pg["dead"])] if pg else None,
             "gone": pg["gone"] if pg else None,
-            "pgdead": [co(h.company_id) for h in sorted(pg["dead"], key=lambda h: -(company[h.company_id]["total"] or 0))] if pg else [],
+            "pgdead": [co(h.company_id) for h in sorted(pg["dead"], key=lambda h: -(ocompany(h.company_id)["total"] or 0))
+                       if nameable(fid, h.company_id)
+                       and ostatus(h.company_id).get("status") in ("closed", "presumed_closed")] if pg else [],
             "hid": pg["hid"] if pg else None,
             "funds": list(funds[fid]) if fid in funds else None,
         })
@@ -226,17 +360,18 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     directory.sort(key=lambda r: -(r[3] + r[6]))
 
     # graveyard: biggest reported deaths, with every institutional backer
+    # (redistributable sources only: the company's status, its funding and each backer link)
     backers = defaultdict(set)
-    for fid, cid in db.execute("SELECT DISTINCT firm_id, company_id FROM investment"):
+    for fid, cid in open_pairs:
         backers[cid].add(fid)
     # only venture-backed companies: a dissolved conglomerate in Wikidata is no startup failure
-    dead = [cid for cid, s in status.items() if s["reported"] == "closed" and company[cid]["total"]
-            and any(f in f_index for f in backers[cid])]
-    dead.sort(key=lambda c: -company[c]["total"])
+    dead = [cid for cid in status if cid not in dropped and ostatus(cid).get("reported") == "closed"
+            and ocompany(cid)["total"] and any(f in f_index for f in backers[cid])]
+    dead.sort(key=lambda c: -ocompany(c)["total"])
     graveyard = [[co(cid), sorted((f_index[f] for f in backers[cid] if f in f_index))]
                  for cid in dead[:GRAVEYARD_SIZE]]
 
-    max_e = max((r["r"][1] for r in rows), default=10)
+    max_e = max((r["r"][1] for r in rows if r["r"][1] is not None), default=10)
     grid = [0.3 * (max(max_e, 1) * 1.5 / 0.3) ** (i / 120) for i in range(121)]
     funnel = [[_r(p["e"], 3), _r(p["q0.025"]), _r(p["q0.975"]), _r(p["q0.001"]), _r(p["q0.999"])]
               for p in stats.funnel(grid)]
@@ -254,6 +389,10 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
                           "SELECT scheme FROM firm_ref) WHERE scheme IS NOT NULL GROUP BY 1 ORDER BY 2 DESC"))
     web_raw = ROOT / "data" / "raw" / "websites" / "results.json"
     web = json.loads(web_raw.read_text()) if web_raw.exists() else {}
+    if web:  # the stored results judged under today's rules, as the websites connector's parse does
+        from vcgraph.connectors.websites import judge
+        dom_name = {c["domain"]: c["name"] for c in company.values() if c.get("domain")}
+        web = {d: judge(d, r, dom_name.get(d)) for d, r in web.items()}
     web_counts = Counter(r.get("v") for r in web.values())
     web_why = Counter(r.get("why") for r in web.values() if r.get("v") == "dead")
     web_dates = sorted({r.get("checked") for r in web.values() if r.get("checked")})
@@ -271,7 +410,6 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     groups: dict[tuple[str, str], list] = {}
     per_firm: Counter = Counter()
     # deals from sources whose terms forbid passing them on are not listed one by one
-    from vcgraph.pipeline import NOT_REDISTRIBUTED
     hidden = ",".join("?" * len(NOT_REDISTRIBUTED))
     for d, fid, cid, src, amt in db.execute(
             f"SELECT date, firm_id, company_id, source, round_amount_usd FROM investment WHERE {dated} "
@@ -296,7 +434,7 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
         (today[:4],)))
 
     doc = {
-        "meta": {"built_at": time.strftime("%Y-%m-%d"), "alpha": {k: _r(v) for k, v in res["alpha"].items()},
+        "meta": {"built_at": time.strftime("%Y-%m-%d"), "indistinct": indistinct(res), "alpha": {k: _r(v) for k, v in res["alpha"].items()},
                  "fit_pool": res["fit_pool"], "totals": totals, "status_counts": status_counts,
                  "sources": sources, "country_multipliers": res["country_multipliers"],
                  "min_portfolio": MIN_PORTFOLIO, "ids": ids, "trackers": {k: _r(v) for k, v in res["trackers"].items()},

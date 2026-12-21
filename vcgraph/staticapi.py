@@ -12,7 +12,9 @@ by id, so any client can read them with plain GETs and no server runs:
                                          "investments": every company it backed}}
   /api/v1/companies/{id[2:5]}.json     {"fields", "companies": {company id: GET /v1/companies/{id}}},
                                        for every company with an investor on record
-  /api/v1/lookup/{sha1(key)[:3]}.json  {key: [["f" or "c", id], ...]}, key = "scheme:value" in lower case
+  /api/v1/lookup/{sha1(key)[:3]}.json  {key: [["f" or "c", id], ...]}, key = "scheme:value" lowercased
+                                       as Python's str.lower does (values with spaces aren't keys)
+  /api/v1/redirects.json               {old id: new id} for ids that entity resolution merged away
 
 Lists are rows of values, named once per file under "fields", to keep the files
 small enough to publish every night.
@@ -39,10 +41,22 @@ from .records import ROOT
 OUT = ROOT / "site" / "api"
 VERSION = "v1"
 INDEX_KEYS = ("died", "expected", "mortality_ratio", "ratio_lo90", "ratio_hi90", "p_worse")
+MAX_FUNDS = 200  # a fund-of-funds files hundreds of feeder vehicles: the newest go in a firm's file
 
 
 def lookup_key(scheme: str, value: str) -> str:
     return f"{scheme}:{value}".lower()
+
+
+def _sql_key(scheme, value) -> str | None:
+    """lookup_key for SQLite (whose lower() only folds ASCII); None for a value no
+    one would look up: missing, or with whitespace in it (a name, not an id)."""
+    if scheme is None or value is None:
+        return None
+    value = str(value)
+    if not value or any(ch.isspace() for ch in value):
+        return None
+    return lookup_key(scheme, value)
 
 
 def lookup_shard(key: str) -> str:
@@ -71,6 +85,7 @@ def _shards(db: sqlite3.Connection, table: str, width: int):
 
 FIRM_FIELDS = {
     "identifiers": ["source", "scheme", "value"],
+    # newest vintage first, at most MAX_FUNDS; "funds_total" counts them all
     "funds": ["id", "name", "vintage", "size_usd", "fund_type", "source"],
     "investments": ["company_id", "name", "domain", "first_date", "status", "round_types", "sources"],
 }
@@ -82,13 +97,44 @@ COMPANY_FIELDS = {
 }
 
 
+FIELD_DOCS = {
+    "firm": {
+        "id": "stable id (f_ + hex); see redirects.json when one disappears",
+        "name": "the name most sources use", "type": "venture, angel, accelerator, corporate_vc, ...",
+        "country": "ISO 3166 alpha-3 of the firm's base", "sources": "the sources that record the firm",
+    },
+    "company": {
+        "id": "stable id (c_ + hex)", "name": "the name most sources use",
+        "domain": "its website's registrable domain", "founded": "year, where a source gives it",
+        "sources": "the sources that record the company",
+    },
+    "status": {
+        "status": "operating, acquired, ipo, closed, presumed_closed or unknown",
+        "basis": "reported (a filing, registry or notice says so) or inferred (a dead website, years "
+                 "without filings)",
+        "as_of": "when the evidence was read", "date": "when it happened, where the source says",
+        "source": "the source whose record decided it",
+    },
+    "outcomes": {"detail": "the evidence in words", "url": "where to check it"},
+    "investors": {
+        "date": "the round's date, where the source gives one (portfolio pages give none, or the "
+                "year a copy of the page first listed the company)",
+        "round_type": "seed, series_a, ... where the source says", "round_amount_usd": "the round's size",
+    },
+    "investments": {"first_date": "earliest dated record of the pair; null when no source dates it",
+                    "round_types": "comma-separated", "sources": "comma-separated"},
+    "funds": {"vintage": "first sale or vintage year", "size_usd": "amount raised or offered",
+              "note": "newest first, at most %d per firm; funds_total counts them all" % MAX_FUNDS},
+}
+
+
 def _firms(db: sqlite3.Connection, out: Path) -> int:
     n = 0
     for shard, lo, hi in _shards(db, "firm", 2):
         docs: dict[str, dict] = {}
         for f in _rows(db.execute("SELECT * FROM firm WHERE id >= ? AND id < ? ORDER BY id", (lo, hi))):
             docs[f["id"]] = {"firm": f, "identifiers": [], "portfolio_by_status": {}, "funds": [],
-                             "investments": []}
+                             "funds_total": 0, "investments": []}
         for fid, *r in db.execute("SELECT firm_id, source, scheme, value FROM firm_ref "
                                   "WHERE firm_id >= ? AND firm_id < ? AND scheme IS NOT NULL", (lo, hi)):
             docs[fid]["identifiers"].append(r)
@@ -98,8 +144,12 @@ def _firms(db: sqlite3.Connection, out: Path) -> int:
                    WHERE i.firm_id >= ? AND i.firm_id < ? GROUP BY 1, 2""", (lo, hi)):
             docs[fid]["portfolio_by_status"][status] = k
         for fid, *r in db.execute("SELECT firm_id, id, name, vintage, size_usd, fund_type, source FROM fund "
-                                  "WHERE firm_id >= ? AND firm_id < ? ORDER BY vintage", (lo, hi)):
-            docs[fid]["funds"].append(r)
+                                  "WHERE firm_id >= ? AND firm_id < ? "
+                                  "ORDER BY firm_id, vintage IS NULL, vintage DESC, id", (lo, hi)):
+            d = docs[fid]
+            d["funds_total"] += 1
+            if len(d["funds"]) < MAX_FUNDS:
+                d["funds"].append(r)
         for fid, *r in db.execute(
                 """SELECT i.firm_id, c.id, c.name, c.domain, MIN(i.date) AS first_date, s.status,
                           GROUP_CONCAT(DISTINCT i.round_type), GROUP_CONCAT(DISTINCT i.source)
@@ -150,17 +200,19 @@ def _companies(db: sqlite3.Connection, out: Path) -> int:
 def _lookups(db: sqlite3.Connection, out: Path) -> int:
     """Every outside identifier -> the firms ("f") and companies ("c") carrying it."""
     db.create_function("shard", 1, lookup_shard, deterministic=True)
+    db.create_function("pykey", 2, _sql_key, deterministic=True)
     rows = db.execute(
         """SELECT shard(k) AS sh, k, kind, id FROM (
-             SELECT lower(scheme || ':' || value) AS k, 'f' AS kind, firm_id AS id
+             SELECT pykey(scheme, value) AS k, 'f' AS kind, firm_id AS id
                FROM firm_ref WHERE scheme IS NOT NULL AND value IS NOT NULL
              UNION
-             SELECT lower(scheme || ':' || value), 'c', company_id
+             SELECT pykey(scheme, value), 'c', company_id
                FROM company_ref r WHERE scheme IS NOT NULL AND value IS NOT NULL
                AND EXISTS (SELECT 1 FROM investment i WHERE i.company_id = r.company_id)
              UNION
-             SELECT 'domain:' || lower(domain), 'c', id FROM company c WHERE domain IS NOT NULL
+             SELECT pykey('domain', domain), 'c', id FROM company c WHERE domain IS NOT NULL
                AND EXISTS (SELECT 1 FROM investment i WHERE i.company_id = c.id))
+           WHERE k IS NOT NULL
            ORDER BY sh, k""")
     n, cur, docs = 0, None, {}
     for sh, k, kind, id_ in rows:
@@ -177,6 +229,25 @@ def _lookups(db: sqlite3.Connection, out: Path) -> int:
     return n
 
 
+def _redirects(db: sqlite3.Connection, out: Path) -> int:
+    """{old id: new id}: an id a client saved that resolution has since merged into
+    another (followed to its end, and only to ids still in the file's graph)."""
+    have = {n for n, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    moves: dict[str, str] = {}
+    if "id_redirect" in have:
+        moves = {a: b for a, b in db.execute("SELECT old_id, new_id FROM id_redirect") if a != b}
+    for a in list(moves):
+        seen, b = {a}, moves[a]
+        while b in moves and b not in seen:
+            seen.add(b)
+            b = moves[b]
+        moves[a] = b
+    live = {r[0] for t in ("firm", "company") for r in db.execute(f"SELECT id FROM {t}")}
+    moves = {a: b for a, b in moves.items() if b in live and a not in live}
+    _write(out / "redirects.json", {"redirects": dict(sorted(moves.items()))})
+    return len(moves)
+
+
 def _index(out: Path) -> int:
     """The VC Index rows: for each investor, its counts over all years and over
     the deals from the recent period on (the site's default), reported basis."""
@@ -189,13 +260,17 @@ def _index(out: Path) -> int:
     def period(p):
         if not p or not p.get("r"):
             return None
-        return {"companies": p["n"], **dict(zip(INDEX_KEYS, p["r"]))}
+        return {"companies": p["n"], **dict(zip(INDEX_KEYS, p["r"])),
+                **({"unranked": p["why"]} if p.get("why") else {})}
 
     firms = [{"id": f["id"], "name": f["name"], "type": f["type"], "country": f["country"],
               "all_years": period(f), f"since_{since}": period(f.get("rec"))} for f in doc["firms"]]
     firms.sort(key=lambda f: -((f[f"since_{since}"] or {}).get("mortality_ratio") or 0))
     _write(out / "index.json", {"basis": "reported", "built_at": doc["meta"]["built_at"],
-                                "recent_from": since, "firms": firms})
+                                "recent_from": since,
+                                # a view where no firm's ratio differs from 1 enough to rank
+                                "indistinct": doc["meta"].get("indistinct"),
+                                "firms": firms})
     return len(firms)
 
 
@@ -215,6 +290,7 @@ def build(out: Path = OUT, src: Path | None = None) -> dict[str, int]:
         counts = {"firms": _firms(db, stage), "companies": _companies(db, stage)}
         db.row_factory = None
         counts["lookup_keys"] = _lookups(db, stage)
+        counts["redirects"] = _redirects(db, stage)
         db.row_factory = sqlite3.Row
         _write(stage / "sources.json", {"sources": _rows(db.execute("SELECT * FROM source ORDER BY investments DESC"))})
         listing = [list(r) for r in db.execute(
@@ -234,9 +310,13 @@ def build(out: Path = OUT, src: Path | None = None) -> dict[str, int]:
             "shards": {
                 "firms": "firms/{id[2:4]}.json, keyed by firm id",
                 "companies": "companies/{id[2:5]}.json, keyed by company id (companies with an investor)",
-                "lookup": "lookup/{sha1(key)[:3]}.json, key = lower(scheme + ':' + value); "
+                "lookup": "lookup/{sha1(key)[:3]}.json, key = (scheme + ':' + value).lower() as Python "
+                          "lowercases (Unicode too); values with whitespace aren't keys; "
                           "values are [kind, id], kind f (firm) or c (company)",
+                "redirects": "redirects.json: {old id: new id} for ids merged into another since they "
+                             "were issued; look an id up here when its shard lacks it",
             },
+            "fields": FIELD_DOCS,
         })
         tmp_out = out.with_name(out.name + ".part")
         shutil.rmtree(tmp_out, ignore_errors=True)

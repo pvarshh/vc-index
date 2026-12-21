@@ -250,6 +250,9 @@ class ReleaseCopyTests(unittest.TestCase):
             INSERT INTO company VALUES ('c1','Kept Co',NULL,NULL,NULL,NULL,NULL,NULL,'wikidata'), ('c2','CB13 Co',NULL,NULL,NULL,NULL,NULL,NULL,'crunchbase2013');
             INSERT INTO company_ref VALUES ('c1','wikidata','k','domain','kept.com'), ('c2','crunchbase2013','k2',NULL,NULL);
             INSERT INTO investment (firm_id, company_id, source) VALUES ('f1','c1','wikidata'), ('f2','c2','crunchbase2013');
+            INSERT INTO fund VALUES ('u1', NULL, 'Some Fund LP', 2020, NULL, 'venture', 'sec_form_d', 'sec_form_d');
+            INSERT INTO outcome VALUES ('c1','crunchbase2013','closed','reported','2013-12-01',NULL,NULL,NULL);
+            INSERT INTO company_status VALUES ('c1','closed','reported','2013-12-01',NULL,'crunchbase2013','closed');
             """)
             db.commit(); db.close()
             with mock.patch.object(locks, "LOCKS", Path(t) / "locks"):
@@ -260,3 +263,5 @@ class ReleaseCopyTests(unittest.TestCase):
             self.assertEqual(r.execute("SELECT sources FROM firm").fetchone()[0], "wikidata")
             self.assertEqual(r.execute("SELECT COUNT(*) FROM investment WHERE source='crunchbase2013'").fetchone()[0], 0)
             self.assertEqual([x for x, in r.execute("SELECT id FROM source")], ["wikidata"])
+            # a status resting only on a left-out source goes with it
+            self.assertEqual(r.execute("SELECT COUNT(*) FROM company_status").fetchone()[0], 0)

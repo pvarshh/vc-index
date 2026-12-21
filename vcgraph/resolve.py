@@ -23,6 +23,7 @@ import re
 import json
 import sqlite3
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,7 @@ from . import firstseen
 from .classify import classify
 from .connectors import all_connectors
 from .normalize import brands_agree, display_name, domain, firm_stem, firm_strict_key, name_key
-from .records import ROOT, read_staging, staged_sources
+from .records import NOT_REDISTRIBUTED, ROOT, read_staging, staged_sources
 
 DB_PATH = ROOT / "data" / "vcgraph.sqlite"
 ALIASES_PATH = ROOT / "data" / "curated" / "firm_aliases.json"
@@ -45,6 +46,42 @@ STRONG_IDS = ("wikidata", "crunchbase", "domain", "sec_cik", "sec_crd", "lei",
               "yc", "uk_companies_house", "permid")
 TERMINAL = ("ipo", "acquired", "closed")
 MIN_NAME_KEY = 4
+MIN_SHORT_NAME = 2   # shorter names ('CRV', '8VC') merge only when written the same
+FOUNDED_GAP = 5      # founding years this far apart, under different names: a reused domain
+
+
+# --- privacy: evidence text quoted from company websites ------------------------
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_KEEP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+                   r"|\b\d{1,3}(?:\.\d{1,3}){3}\b"  # dates, times and IP addresses
+                   r"|\b(?:cusip|cik|crd|isin|lei|ein|duns|uei|file(?:\s+(?:no|number))?)\.?:?\s*#?\s*[\w-]+",
+                   re.I)  # filing identifiers ('CUSIP 682876105')
+_PHONE = re.compile(r"(?<![\w/=?&#%.-])\+?\(?\d[\d\s().-]{7,}\d\)?(?![\w/])")
+
+
+def scrub(text: str | None) -> str | None:
+    """Evidence text without email addresses or phone numbers: a quoted domain-sale
+    page or contact line names people."""
+    if not text:
+        return text
+    text = _EMAIL.sub("[email]", text)
+    kept: list[str] = []
+
+    def hold(m: re.Match) -> str:
+        kept.append(m.group(0))
+        return f"\x00{len(kept) - 1}\x00"
+    t = _KEEP.sub(hold, text)
+    t = _PHONE.sub(lambda m: "[phone]" if sum(c.isdigit() for c in m.group(0)) >= 9 else m.group(0), t)
+    return re.sub("\x00(\\d+)\x00", lambda m: kept[int(m.group(1))], t)
+
+
+def strip_userinfo(url: str | None) -> str | None:
+    """'https://oana@motiveforce.ai' -> 'https://motiveforce.ai': a filed website
+    that is really an email address."""
+    if not url:
+        return url
+    return re.sub(r"^((?:[a-z][a-z0-9+.-]*://)?)[^/@\s]+@(?=[^/@\s]+\.[^/@\s]+)", r"\1", url.strip(), flags=re.I)
 
 
 class UnionFind:
@@ -118,44 +155,186 @@ def _portfolios(sources: list[str], company_id: dict[str, str]) -> dict[str, set
 SHARED_TO_MERGE = 2  # portfolio companies two same-stem records must share to be one firm
 
 
-def _link_stems(uf: UnionFind, firms: dict[str, dict], portfolio: dict[str, set[str]] | None = None) -> int:
+def _home(r: dict) -> str | None:
+    c = r.get("country")
+    return None if c in _OFFSHORE else c
+
+
+def _firm_domain(r: dict) -> str | None:
+    """A firm record's own domain; none for a social or hosting page ('open.spotify.com')."""
+    return domain((r.get("ids") or {}).get("domain")) or domain(strip_userinfo(r.get("website")))
+
+
+_SLD = frozenset("co com org net ac gov edu or ne go gob".split())
+
+
+def _site_name(dom: str | None) -> str | None:
+    """A domain without its public suffix: one firm's regional sites
+    ('healthcap.se', 'healthcap.eu', 'healthcap.ch') are one site name."""
+    if not dom:
+        return None
+    parts = dom.lower().split(".")
+    if len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in _SLD:
+        parts = parts[:-1]
+    return parts[-2] if len(parts) > 1 else parts[0]
+
+
+_INVESTOR_WORDS = re.compile(r"capital|venture|partner|equity|fund|management|managers|advis[eo]r"
+                             r"|invest|angels|holdings|asset|\bvc\b")
+
+
+def _corporate(r: dict) -> bool:
+    """A corporation's own record (Crunchbase 2013's company entries, Wikidata's
+    businesses), not its venture arm's: other sources type the arm itself
+    corporate_vc ('GV', 'M12'). Crunchbase also files many investment firms as
+    companies ('Steel Pier Capital', 'Elliott Management'): a name with an
+    investor's word in it is not a corporation's."""
+    src = r.get("source")
+    if not ((src == "crunchbase2013" and str(r.get("key", "")).startswith("c:"))
+            or (src == "wikidata" and r.get("type_hint") == "corporate_vc")):
+        return False
+    return not _INVESTOR_WORDS.search((r.get("name") or "").lower())
+
+
+def firm_names(r: dict) -> list[str]:
+    """A firm record's name and the other names its source knows it by (an SEC fund
+    family's members: 'Redpoint Omega' is also 'Redpoint Ventures IV')."""
+    return [n for n in [r.get("name"), *(r.get("aliases") or [])] if n]
+
+
+class Clusters:
+    """Each current firm cluster's home countries and domains, and whether it holds
+    a corporation's own record, kept up to date as clusters join: merge rules judge
+    whole clusters, so a record that says little (no country, no site) can't bridge
+    two firms that say a lot."""
+
+    def __init__(self, uf: UnionFind, firms: dict[str, dict]):
+        self.uf = uf
+        self.c: dict[str, set] = defaultdict(set)
+        self.d: dict[str, set] = defaultdict(set)
+        self.s: dict[str, set] = defaultdict(set)
+        self.corp: set[str] = set()
+        for n, r in firms.items():
+            root = uf.find(n)
+            if h := _home(r):
+                self.c[root].add(h)
+            if dm := _firm_domain(r):
+                self.d[root].add(dm)
+                self.s[root].add(_site_name(dm))
+            if _corporate(r):
+                self.corp.add(root)
+
+    def attrs(self, n: str) -> tuple[set, set]:
+        root = self.uf.find(n)
+        return self.c.get(root, set()), self.d.get(root, set())
+
+    def corporate(self, n: str) -> bool:
+        return self.uf.find(n) in self.corp
+
+    def join(self, a: str, b: str) -> bool:
+        ra, rb = self.uf.find(a), self.uf.find(b)
+        if ra == rb:
+            return False
+        self.uf.union(ra, rb)
+        r = self.uf.find(ra)
+        o = rb if r == ra else ra
+        if o in self.c:
+            self.c[r] |= self.c.pop(o)
+        if o in self.d:
+            self.d[r] |= self.d.pop(o)
+            self.s[r] |= self.s.pop(o)
+        if o in self.corp:
+            self.corp.discard(o)
+            self.corp.add(r)
+        return True
+
+    def clash(self, a: str, b: str) -> bool:
+        """Known home countries, or known site names, that share nothing (one firm's
+        regional sites, 'healthcap.se' and 'healthcap.ch', share a site name)."""
+        ca, _ = self.attrs(a)
+        cb, _ = self.attrs(b)
+        sa, sb = self.s.get(self.uf.find(a), set()), self.s.get(self.uf.find(b), set())
+        return bool((ca and cb and not ca & cb) or (sa and sb and not sa & sb))
+
+
+def _groups(items: list, fits, root) -> list[list]:
+    """Items into groups whose members all fit one another. An item already in a
+    group's cluster joins it; one that fits several groups joins none (it could be
+    either firm) and stays on its own."""
+    comps: list[list] = []
+    for x in items:
+        same = [cp for cp in comps if any(root(x) == root(y) for y in cp)]
+        if same:
+            same[0].append(x)
+            continue
+        hit = [cp for cp in comps if all(fits(x, y) for y in cp)]
+        if len(hit) == 1:
+            hit[0].append(x)
+        else:
+            comps.append([x])
+    return comps
+
+
+def _link_stems(uf: UnionFind, firms: dict[str, dict], portfolio: dict[str, set[str]] | None = None,
+                cl: Clusters | None = None) -> int:
     """Merge firm records whose names differ only in legal, role and brand words
     ("Gaingels Ventures LLC", "Gaingels Management LLC", "Gaingels"), where nothing
     says they are different firms:
     - brand words: a record joins a group only if its brand words agree with every
       member's ("Signal Ventures" never joins "Signal Capital", and "Delta Partners"
       can't bridge "Delta Capital" and "Delta Ventures");
-    - countries: two known home countries must agree (fund domiciles don't count);
+    - countries and domains: what the two clusters know must agree (fund domiciles
+      don't count), and a record that fits two groups joins neither;
     - a record with no brand word joins only when the others agree on one firm;
+    - a corporation's own record never joins its venture arm ("Intel" is not Intel
+      Capital, nor "Google" Google Capital, though they share a portfolio);
     - a stem made of ordinary words ("Delta", "Asset", "Healthcare") is too common
       for any of that: there, names must match apart from legal and management
       words ("Notion Capital LLC" and "Notion Capital", not "Notion Ventures");
     - and wherever the rules above leave two records of one stem apart, they still
       merge when their brand words and countries agree and their portfolios share
       SHARED_TO_MERGE or more companies ("Blast" and "Blast.club")."""
+    cl = cl or Clusters(uf, firms)
     words = _dictionary()
-    groups: dict[str, list[tuple[str, frozenset, str | None, bool]]] = defaultdict(list)
+    groups: dict[str, list[tuple[str, frozenset, str]]] = defaultdict(list)
     common = {}
     for n, r in firms.items():
-        stem, brand, core, role = firm_stem(r.get("name") or "")
-        if len(stem) < MIN_STEM:
-            continue
-        c = r.get("country")
-        groups[stem].append((n, brand, None if c in _OFFSHORE else c, role))
-        common[stem] = words is None or all(w in words or w in _GENERIC for w in core)
+        seen = set()
+        for name in firm_names(r):
+            stem, brand, core, role = firm_stem(name)
+            if len(stem) < MIN_STEM or (stem, brand) in seen:
+                continue
+            seen.add((stem, brand))
+            groups[stem].append((n, brand, name))
+            common[stem] = words is None or all(w in words or w in _GENERIC for w in core)
     links = 0
 
     def join(a: str, b: str) -> None:
         nonlocal links
-        if uf.find(a) != uf.find(b):
-            uf.union(a, b)
+        if cl.join(a, b):
             links += 1
 
     def fits(x, y) -> bool:
-        return brands_agree(x[1], y[1]) and (not x[2] or not y[2] or x[2] == y[2])
+        return brands_agree(x[1], y[1]) and not cl.clash(x[0], y[0]) \
+            and cl.corporate(x[0]) == cl.corporate(y[0])
 
+    def co_invest(x, y) -> bool:
+        # A shared portfolio outweighs differing sites (a firm moves to a new
+        # domain), but not differing countries; and a corporation and its
+        # venture arm co-invest, so not for them ("Google", "Google Capital").
+        if not brands_agree(x[1], y[1]) or cl.corporate(x[0]) != cl.corporate(y[0]):
+            return False
+        ca, _ = cl.attrs(x[0])
+        cb, _ = cl.attrs(y[0])
+        return not (ca and cb and not ca & cb)
+
+    def info(x) -> int:
+        c, d = cl.attrs(x[0])
+        return -(bool(c) + bool(d))  # records that say more go first
+
+    root = lambda x: uf.find(x[0])
     for stem, g in groups.items():
-        if len(g) < 2 or len({name_key(firms[n]["name"]) for n, *_ in g}) > 8:
+        if len(g) < 2 or len({name_key(name) for *_, name in g}) > 8:
             continue  # one name, or a stem so common it names many firms
         if portfolio:
             for i, x in enumerate(g):
@@ -164,25 +343,18 @@ def _link_stems(uf: UnionFind, firms: dict[str, dict], portfolio: dict[str, set[
                     continue
                 for y in g[i + 1:]:
                     py = portfolio.get(y[0])
-                    if py and fits(x, y) and len(px & py) >= SHARED_TO_MERGE:
+                    if py and co_invest(x, y) and len(px & py) >= SHARED_TO_MERGE:
                         join(x[0], y[0])
         if common[stem]:
-            by_key: dict[tuple, list] = defaultdict(list)
+            by_key: dict[str, list] = defaultdict(list)
             for x in g:
-                by_key[firm_strict_key(firms[x[0]]["name"])].append(x)
+                by_key[firm_strict_key(x[2])].append(x)
             for members in by_key.values():
-                for y in members[1:]:
-                    if fits(members[0], y):
-                        join(members[0][0], y[0])
+                for cp in _groups(sorted(members, key=info), fits, root):
+                    for y in cp[1:]:
+                        join(cp[0][0], y[0])
             continue
-        comps: list[list] = []
-        for x in (x for x in g if x[1]):
-            hit = [cp for cp in comps if all(fits(x, y) for y in cp)]
-            if len(hit) == 1:
-                hit[0].append(x)
-            elif not hit:
-                comps.append([x])
-            # agreeing with two groups that disagree with each other: leave it out
+        comps = _groups(sorted((x for x in g if x[1]), key=info), fits, root)
         for cp in comps:
             for y in cp[1:]:
                 join(cp[0][0], y[0])
@@ -190,87 +362,119 @@ def _link_stems(uf: UnionFind, firms: dict[str, dict], portfolio: dict[str, set[
             continue  # bare names could belong to either firm
         bare = [x for x in g if not x[1]]
         anchor = comps[0] if comps else bare[:1]
-        for x in bare:
-            if x is not anchor[0] and all(not x[2] or not y[2] or x[2] == y[2] for y in anchor):
+        for x in sorted(bare, key=info):
+            if x is anchor[0] or uf.find(x[0]) == uf.find(anchor[0][0]):
+                continue
+            if comps and cl.corporate(x[0]) != cl.corporate(anchor[0][0]):
+                continue  # the corporation beside its venture arm ("Intel", "Intel Capital")
+            if all(not cl.clash(x[0], y[0]) for y in anchor):
                 join(anchor[0][0], x[0])
                 anchor.append(x)
     return links
 
 
-def _link_advisers(uf: UnionFind, firms: dict[str, dict]) -> int:
+def _link_advisers(uf: UnionFind, firms: dict[str, dict], cl: Clusters | None = None) -> int:
     """A registered adviser's legal name is often the firm's brand plus its role
     ('Accel Management Co. L.L.C', 'Sequoia Capital Operations, LLC'), and its
     filed website a social page, so nothing else joins it to the firm. Join each
     adviser record (one with a CRD number) to the firm whose own name is the brand
-    alone, when exactly one firm has that name and their home countries agree."""
-    def home(n: str) -> str | None:
-        c = firms[n].get("country")
-        return None if c in _OFFSHORE else c
+    alone, when exactly one firm has that name and the two clusters' home countries
+    and domains don't disagree."""
+    cl = cl or Clusters(uf, firms)
     brand: dict[str, set[str]] = defaultdict(set)
     for n, r in firms.items():
         if not (r.get("ids") or {}).get("sec_crd"):
-            brand[firm_strict_key(r.get("name") or "")].add(uf.find(n))
-    countries: dict[str, set[str]] = defaultdict(set)
-    for n in firms:
-        if home(n):
-            countries[uf.find(n)].add(home(n))
+            for name in firm_names(r):
+                brand[firm_strict_key(name)].add(n)
     links = 0
     for n, r in firms.items():
         if not (r.get("ids") or {}).get("sec_crd"):
             continue
-        key = firm_strict_key(r.get("name") or "")
-        targets = {uf.find(t) for t in brand.get(key, ())} - {uf.find(n)}
-        if len(key.replace(" ", "")) < MIN_STEM or len(targets) != 1:
+        keys = {firm_strict_key(name) for name in firm_names(r)}
+        keys = {k for k in keys if len(k.replace(" ", "")) >= MIN_STEM}
+        targets = {uf.find(t) for k in keys for t in brand.get(k, ())} - {uf.find(n)}
+        if len(targets) != 1:
             continue
         t = targets.pop()
-        if home(n) and countries[t] and home(n) not in countries[t]:
+        if cl.clash(n, t):
             continue
-        merged = countries[uf.find(n)] | countries[t]
-        uf.union(t, n)
-        countries[uf.find(t)] = merged
-        links += 1
+        if cl.join(t, n):
+            links += 1
     return links
 
 
 def _homonyms(nodes: list[str], firms: dict[str, dict],
-              portfolio: dict[str, set[str]] | None = None) -> list[list[str]]:
-    """Split firms sharing a name into the different firms it names: records whose
-    country and website both differ are two firms ('Quest Ventures' of Phoenix,
+              portfolio: dict[str, set[str]] | None = None, cl: Clusters | None = None) -> list[list[str]]:
+    """Split firms sharing a name into the different firms it names: clusters whose
+    countries and websites both differ are two firms ('Quest Ventures' of Phoenix,
     qvsw.com, and of Singapore, questventures.com). One differing alone is often
     the same firm recorded two ways, so that still merges, and so do records that
-    share portfolio companies (Gobi Partners moved from Shanghai to Kuala Lumpur)."""
-    def attrs(n):
-        r = firms[n]
-        d = (r.get("ids") or {}).get("domain") or domain(r.get("website"))
-        return r.get("country"), d
-    groups: list[tuple[list[str], set, set]] = []
+    share portfolio companies (Gobi Partners moved from Shanghai to Kuala Lumpur).
+    A cluster that could be either of two firms goes to the one it agrees with
+    (same country or site); if it agrees with neither or both, it joins neither."""
+    if cl is None:
+        uf = UnionFind()
+        cl = Clusters(uf, {n: firms[n] for n in nodes})
+    units: dict[str, list[str]] = {}
     for n in nodes:
-        c, d = attrs(n)
-        for g, cs, ds in groups:
-            if not (c and d and cs and ds and c not in cs and d not in ds):
-                g.append(n)
-                if c:
-                    cs.add(c)
-                if d:
-                    ds.add(d)
-                break
-        else:
-            groups.append(([n], {c} - {None, ""}, {d} - {None, ""}))
-    out = [g for g, _, _ in groups]
-    if portfolio and len(out) > 1:
-        held = [set().union(*(portfolio.get(n, set()) for n in g)) for g in out]
+        units.setdefault(cl.uf.find(n), []).append(n)
+
+    def info(root: str) -> int:
+        c, d = cl.attrs(root)
+        return -(bool(c) + bool(d))
+
+    def place(root: str, groups: list[list]) -> tuple[list | None, bool]:
+        """The one group this cluster belongs to, else None and whether that is
+        because it fits several equally."""
+        c, d = cl.attrs(root)
+        fit = [g for g in groups if not (c and d and g[1] and g[2] and not c & g[1] and not d & g[2])]
+        if len(fit) > 1 and (informed := [g for g in fit if g[1] or g[2]]):
+            fit = informed  # a group that knows nothing is no rival firm
+        if len(fit) > 1:
+            score = lambda g: bool(c & g[1]) + bool(d & g[2])
+            best = max(score(g) for g in fit)
+            fit = [g for g in fit if score(g) == best] if best else fit
+        return (fit[0], False) if len(fit) == 1 else (None, len(fit) > 1)
+
+    def add(g: list, root: str) -> None:
+        c, d = cl.attrs(root)
+        g[0].extend(units[root])
+        g[1] |= c
+        g[2] |= d
+
+    groups: list[list] = []  # [nodes, countries, domains, torn between groups]
+    for root in sorted(units, key=info):
+        g, torn = place(root, groups)
+        if g is None:
+            g = [[], set(), set(), torn]
+            groups.append(g)
+        add(g, root)
+    if portfolio and len(groups) > 1:
+        held = [set().union(*(portfolio.get(n, set()) for n in g[0])) for g in groups]
         i = 0
-        while i < len(out):
+        while i < len(groups):
             j = i + 1
-            while j < len(out):
-                if len(held[i] & held[j]) >= SHARED_TO_MERGE:
-                    out[i] += out.pop(j)
+            while j < len(groups):
+                # a cluster torn between two firms must not bridge them
+                if not groups[i][3] and not groups[j][3] and len(held[i] & held[j]) >= SHARED_TO_MERGE:
+                    o = groups.pop(j)
+                    groups[i][0] += o[0]
+                    groups[i][1] |= o[1]
+                    groups[i][2] |= o[2]
                     held[i] |= held.pop(j)
                     j = i + 1
                 else:
                     j += 1
             i += 1
-    return out
+        # a cluster left out because it fit two groups may fit one now
+        for g in [g for g in groups if g[3] and len(g[0]) == len(units[cl.uf.find(g[0][0])])]:
+            rest = [h for h in groups if h is not g]
+            if (h := place(cl.uf.find(g[0][0]), rest)[0]) is not None:
+                h[0] += g[0]
+                h[1] |= g[1]
+                h[2] |= g[2]
+                groups.remove(g)
+    return [g[0] for g in groups]
 
 
 def _one_word(name: str, key: str, words: set[str] | None) -> bool:
@@ -310,9 +514,79 @@ def _priority(source: str) -> int:
 
 
 def _stable_id(prefix: str, nodes: list[str]) -> str:
-    """ID from the highest-priority member, so it survives rebuilds."""
+    """ID from the highest-priority member, for a cluster the last build didn't have."""
     best = min(nodes, key=lambda n: (-_priority(n.split("\x1f", 1)[0]), n))
     return prefix + hashlib.sha1(best.encode()).hexdigest()[:12]
+
+
+def _previous_ids(db_path: Path) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """The last build's record -> id maps (firms, companies) and its redirects, so a
+    cluster keeps its id when a new source record joins it."""
+    if not db_path.exists():
+        return {}, {}, {}
+    try:
+        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}, {}, {}
+    try:
+        firms = {_node(s, k): i for i, s, k in db.execute(
+            "SELECT firm_id, source, key FROM firm_ref WHERE scheme IS NULL")}
+        cos = {_node(s, k): i for i, s, k in db.execute(
+            "SELECT company_id, source, key FROM company_ref WHERE scheme IS NULL")}
+        try:
+            redirects = dict(db.execute("SELECT old_id, new_id FROM id_redirect"))
+        except sqlite3.Error:
+            redirects = {}
+        return firms, cos, redirects
+    except sqlite3.Error:
+        return {}, {}, {}
+    finally:
+        db.close()
+
+
+def assign_ids(prefix: str, clusters: dict[str, list[str]], prev: dict[str, str],
+               prev_redirects: dict[str, str] | None = None) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """An id for each cluster (root -> id): the last build's id that most of its
+    records had, unless a cluster holding more of those records claims it; else a
+    new one from its highest-priority record. Returns the ids and redirects from
+    every retired id (this build's and earlier ones) to where its records went."""
+    claims = []
+    for root, nodes in clusters.items():
+        for old, k in Counter(prev[n] for n in nodes if n in prev).items():
+            if old.startswith(prefix):
+                claims.append((-k, old, root))
+    claims.sort()
+    ids: dict[str, str] = {}
+    taken: set[str] = set()
+    for _, old, root in claims:
+        if root not in ids and old not in taken:
+            ids[root] = old
+            taken.add(old)
+    for root, nodes in clusters.items():
+        if root in ids:
+            continue
+        ranked = sorted(nodes, key=lambda n: (-_priority(n.split("\x1f", 1)[0]), n))
+        new = _stable_id(prefix, nodes)
+        for n in ranked[1:]:
+            if new not in taken:
+                break
+            new = prefix + hashlib.sha1(n.encode()).hexdigest()[:12]
+        if new in taken:  # every member's hash is in use: salt the best one
+            new = prefix + hashlib.sha1((ranked[0] + "\x1e").encode()).hexdigest()[:12]
+        ids[root] = new
+        taken.add(new)
+    landed: dict[str, Counter] = defaultdict(Counter)
+    for root, nodes in clusters.items():
+        for n in nodes:
+            if n in prev:
+                landed[prev[n]][ids[root]] += 1
+    moved = {old: c.most_common(1)[0][0] for old, c in landed.items() if old not in taken}
+    for old, to in (prev_redirects or {}).items():
+        if old.startswith(prefix) and old not in taken and old not in moved:
+            to = to if to in taken else moved.get(to)
+            if to:
+                moved[old] = to
+    return ids, sorted(moved.items())
 
 
 def _merge_attrs(recs: list[dict], fields: tuple[str, ...]) -> dict:
@@ -322,6 +596,53 @@ def _merge_attrs(recs: list[dict], fields: tuple[str, ...]) -> dict:
             if out.get(f) in (None, "") and r.get(f) not in (None, ""):
                 out[f] = r[f]
     return out
+
+
+def _reused_domain(members: list[tuple[str, str]], companies: dict[str, dict],
+                   dom: str = "") -> list[list[tuple[str, str]]]:
+    """A domain passes to a new company when the old one is gone ('current.com':
+    Current TV, founded 2005, then the fintech Current, 2015), and an acquired
+    company's records point at its buyer's ('ibm.com': BuildForge). Records whose
+    founding years lie FOUNDED_GAP or more apart, under names that differ, are
+    different companies. A record with no founding year goes with the era whose
+    name it has (a record named for the domain, with the domain's namesake), else
+    with the domain's namesake, else with the newest era."""
+    years = {n: companies[n].get("founded") for _, n in members}
+    ys = sorted({y for y in years.values() if isinstance(y, int)})
+    if len(ys) < 2 or ys[-1] - ys[0] < FOUNDED_GAP:
+        return [members]
+    eras = [[ys[0]]]
+    for y in ys[1:]:
+        if y - eras[-1][-1] >= FOUNDED_GAP:
+            eras.append([y])
+        else:
+            eras[-1].append(y)
+    era_of = {y: i for i, e in enumerate(eras) for y in e}
+    names: list[set[str]] = [set() for _ in eras]
+    for _, n in members:
+        if isinstance(years[n], int):
+            names[era_of[years[n]]].add(name_key(companies[n].get("name") or ""))
+    if any(names[i] & names[j] for i in range(len(eras)) for j in range(i + 1, len(eras))):
+        return [members]  # one company whose sources disagree on its founding year
+    label = name_key(_site_name(dom) or "")
+    namesake = [i for i, ns in enumerate(names) if label and label in ns]
+    out: list[list] = [[] for _ in eras]
+    for src, n in members:
+        if isinstance(years[n], int):
+            out[era_of[years[n]]].append((src, n))
+            continue
+        name = (companies[n].get("name") or "").strip().lower()
+        k = label if dom and name == dom.lower() else name_key(name)
+        hit = [i for i, ns in enumerate(names) if k in ns]
+        if len(hit) != 1:
+            hit = namesake if len(namesake) == 1 else [len(eras) - 1]
+        out[hit[0]].append((src, n))
+    return [p for p in out if p]
+
+
+def _open(recs: list[dict]) -> list[dict]:
+    """The records of sources whose terms let us pass their data on."""
+    return [r for r in recs if r["source"] not in NOT_REDISTRIBUTED]
 
 
 SCHEMA = """
@@ -342,6 +663,17 @@ CREATE TABLE company_status (company_id TEXT PRIMARY KEY, status TEXT, basis TEX
 CREATE TABLE fund (id TEXT PRIMARY KEY, firm_id TEXT, name TEXT, vintage INT, size_usd REAL,
                    fund_type TEXT, source TEXT, sources TEXT);
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+-- What may leave this machine: each entity as the sources outside NOT_REDISTRIBUTED
+-- describe it, where that differs from the row above (release_copy and the export use these).
+CREATE TABLE firm_open (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT, country TEXT, city TEXT,
+                        website TEXT, founded INT, aum_usd REAL, sources TEXT);
+CREATE TABLE company_open (id TEXT PRIMARY KEY, name TEXT NOT NULL, domain TEXT, country TEXT,
+                           city TEXT, category TEXT, founded INT, funding_total_usd REAL, sources TEXT);
+CREATE TABLE status_open (company_id TEXT PRIMARY KEY, status TEXT, basis TEXT, as_of TEXT,
+                          date TEXT, source TEXT, reported_status TEXT);
+CREATE TABLE release_drop (kind TEXT, id TEXT, PRIMARY KEY (kind, id));
+-- ids an earlier build used, and the id their records carry now
+CREATE TABLE id_redirect (old_id TEXT PRIMARY KEY, new_id TEXT);
 """
 INDEXES = """
 CREATE INDEX ix_inv_firm ON investment(firm_id);
@@ -357,60 +689,190 @@ CREATE INDEX ix_co_name ON company(name);
 """
 
 
-def resolve_status(outs: list[dict]) -> dict | None:
-    """Pick one status for a company from all its outcome records."""
+@functools.cache
+def _listings() -> frozenset[str]:
+    """Sources that read a firm's own portfolio listing, which keeps companies after they die."""
+    try:
+        return frozenset(firstseen.tracked_sources())
+    except Exception:  # noqa: BLE001 - a partial checkout: the generic crawl at least
+        return frozenset({"portfolios"})
+
+
+def _when(o: dict) -> str | None:
+    """When a terminal event happened: its date, or for a snapshot (Crunchbase's
+    exports) the snapshot's date, by which it had happened. None: undated."""
+    return o.get("date") or (o.get("as_of") if (o.get("source") or "").startswith("crunchbase") else None)
+
+
+def _redirect(o: dict) -> bool:
+    return (o.get("detail") or "").startswith("website check: redirects")
+
+
+def _year_before(d: str) -> str:
+    return f"{int(d[:4]) - 1:04d}{d[4:]}"
+
+
+def sign_of_life(investments: list[tuple[str, str | None, str | None]],
+                 outcomes: list[dict]) -> str | None:
+    """The latest date a company was certainly alive, from dated public records:
+    a funding round (not a firm's listing), a Form D a year before it was filed (a
+    filing can follow a shutdown by months), a unicorn list's entry."""
+    best = ""
+    for src, date, rkey in investments:
+        if not date or len(date) < 7 or src == "curated" or (rkey or "").startswith("listed:"):
+            continue
+        d = _year_before(date) if src == "sec_form_d" else date
+        best = max(best, d)
+    for o in outcomes:
+        if o["status"] != "operating" or o["basis"] != "reported" or not o.get("as_of"):
+            continue
+        if o.get("source") == "sec_form_d":
+            best = max(best, _year_before(o["as_of"]))
+        elif o.get("source") == "cbinsights_unicorns":
+            best = max(best, o["as_of"])
+    return best or None
+
+
+def resolve_status(outs: list[dict], alive_after: str | None = None,
+                   listings: frozenset[str] | set[str] | None = None) -> dict | None:
+    """Pick one status for a company from all its outcome records.
+    - Reported terminal events (ipo, acquired, closed) win, except a closure the
+      company outlived: `alive_after` (see sign_of_life) is later than it.
+    - Dated events go by date, earliest first; a dated event outranks an undated
+      one; among undated ones an exit outranks a closure notice (a site that says
+      "we have shut down" after an acquisition).
+    - Otherwise a presumed death (our website check, the DNS check) stands unless
+      a live site on any of its domains, or later evidence that isn't a firm's own
+      listing, says otherwise. A redirect is no verdict either way."""
     if not outs:
         return None
-    reported_terminal = [o for o in outs if o["status"] in TERMINAL and o["basis"] == "reported"]
-    if reported_terminal:
-        best = min(reported_terminal,
-                   key=lambda o: (o.get("date") or o["as_of"], TERMINAL.index(o["status"])))
-        return best
+    terminal = [o for o in outs if o["status"] in TERMINAL and o["basis"] == "reported"]
+    if alive_after:
+        terminal = [o for o in terminal if o["status"] != "closed"
+                    or (_when(o) or o.get("as_of") or "") >= alive_after]
+    if terminal:
+        dated = [o for o in terminal if _when(o)]
+        if dated:
+            return min(dated, key=lambda o: (_when(o), TERMINAL.index(o["status"])))
+        return min(terminal, key=lambda o: (TERMINAL.index(o["status"]), o.get("as_of") or ""))
+    listings = _listings() if listings is None else listings
     operating = [o for o in outs if o["status"] == "operating"]
-    latest_op = max((o["as_of"] for o in operating), default="")
-    # a company with several domains is alive if any of its sites is: a dead old domain
-    # next to a live current one is a move, not a death
-    site_live = max((o["as_of"] for o in operating if o.get("source") == "websites"), default="")
+    site_live = any(o.get("source") == "websites" and not _redirect(o) for o in operating)
     inferred = [o for o in outs if o["basis"] == "inferred" and o["status"] != "operating"]
-    if inferred:
+    if inferred and not site_live:
         inf = max(inferred, key=lambda o: o["as_of"])
-        if inf["as_of"] >= latest_op and site_live < inf["as_of"]:  # a same-day check beats a firm still listing the company
+        latest_op = max((o["as_of"] for o in operating
+                         if o.get("source") not in listings and o.get("source") != "websites"), default="")
+        if inf["as_of"] >= latest_op:
             return inf
     if operating:
         return max(operating, key=lambda o: o["as_of"])
     return max(outs, key=lambda o: o["as_of"])
 
 
-def build(db_path: Path = DB_PATH) -> dict[str, int]:
-    t0 = time.time()
-    sources = staged_sources()
-    metas = {k: m.META for k, m in all_connectors().items()}
-    aliases = {}
-    if ALIASES_PATH.exists():
-        raw = json.loads(ALIASES_PATH.read_text())
-        aliases = {name_key(a): name_key(c) for a, c in raw.items() if not a.startswith("_")}
-    type_overrides = {}
-    if TYPES_PATH.exists():
-        raw = json.loads(TYPES_PATH.read_text())
-        type_overrides = {name_key(n): t for n, t in raw.items() if not n.startswith("_")}
+def _status_row(cid: str, outs: list[dict], alive: str | None) -> tuple:
+    best = resolve_status(outs, alive)
+    if best is None:
+        return (cid, None, None, None, None, None, None)
+    rep = resolve_status([o for o in outs if o["basis"] == "reported"], alive)
+    return (cid, best["status"], best["basis"], best["as_of"], best.get("date"),
+            best["source"], rep["status"] if rep else None)
 
-    # ---- companies -------------------------------------------------------
-    companies: dict[str, dict] = {}
-    for s in sources:
-        for r in read_staging(s, "company"):
-            companies[_node(s, r["key"])] = r
+
+def _short_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower())
+
+
+def link_firms(firms: dict[str, dict], portfolio: dict[str, set[str]],
+               aliases: dict[str, str] | None = None, stats: Counter | None = None) -> UnionFind:
+    """Every firm-merging rule in order: shared ids, then names (with homonyms kept
+    apart), registered advisers, name stems."""
+    stats = stats if stats is not None else Counter()
+    aliases = aliases or {}
+    fuf = UnionFind()
+    for n in firms:
+        fuf.find(n)
+    for scheme in STRONG_IDS:
+        groups: dict[str, list] = defaultdict(list)
+        for n, r in firms.items():
+            v = (r.get("ids") or {}).get(scheme)
+            if scheme == "domain" and v:
+                v = _firm_domain(r)  # not a shared social page
+            if v:
+                groups[str(v).lower()].append((r["source"], n))
+        stats[f"firm_links_{scheme}"] = _link_unambiguous(fuf, groups)
+    cl = Clusters(fuf, firms)
+    # Firms merge on name alone, within and across sources. A short name ('CRV',
+    # '8VC') merges only with the same letters, legal words and all.
+    by_name: dict[Any, list[str]] = defaultdict(list)
+    for n, r in firms.items():
+        keys = set()
+        for name in firm_names(r):
+            k = name_key(name)
+            k = aliases.get(k, k)
+            if len(k) >= MIN_NAME_KEY:
+                keys.add(k)
+            elif len(raw := _short_key(name)) >= MIN_SHORT_NAME:
+                keys.add(("short", raw))
+        for k in keys:
+            by_name[k].append(n)
+    for nodes in by_name.values():
+        if len(nodes) < 2:
+            continue
+        groups = _homonyms(nodes, firms, portfolio, cl)
+        for group in groups:
+            for other in group[1:]:
+                if cl.join(group[0], other):
+                    stats["firm_links_name"] += 1
+        stats["firm_homonyms_kept_apart"] += len(groups) - 1
+    stats["firm_links_adviser"] = _link_advisers(fuf, firms, cl)
+    stats["firm_links_stem"] = _link_stems(fuf, firms, portfolio, cl)
+    return fuf
+
+
+_STATE_TAIL = re.compile(r"/\s*[A-Za-z]{2,3}/?\s*$")
+
+
+def _plain_filer(members: list[tuple[str, str]], companies: dict[str, dict]) -> list[tuple[str, str]]:
+    """One source's several records under one name are ambiguous, except an SEC
+    filer that reincorporated: 'MedicaMetrix, Inc.' and 'MedicaMetrix, Inc/DE'.
+    There the plain name stands for the company."""
+    by_source: dict[str, list[str]] = defaultdict(list)
+    for src, n in members:
+        by_source[src].append(n)
+    out = []
+    for src, nodes in by_source.items():
+        if len(nodes) > 1:
+            plain = [n for n in nodes if not _STATE_TAIL.search(companies[n].get("name") or "")]
+            if len(plain) == 1:
+                nodes = plain
+        out += [(src, n) for n in nodes]
+    return out
+
+
+def link_companies(companies: dict[str, dict], stats: Counter | None = None) -> UnionFind:
+    """Every company-merging rule in order: shared ids (a domain passed on to a new
+    company excepted), then name and country, then name alone."""
+    stats = stats if stats is not None else Counter()
     cuf = UnionFind()
     for n in companies:
         cuf.find(n)
-    stats: Counter = Counter()
     for scheme in STRONG_IDS:
-        groups: dict[str, list] = defaultdict(list)
+        groups: dict[Any, list] = defaultdict(list)
         for n, r in companies.items():
             v = (r.get("ids") or {}).get(scheme)
             if scheme == "domain" and not v:
                 v = r.get("domain")
             if v:
                 groups[str(v).lower()].append((r["source"], n))
+        if scheme == "domain":
+            split: dict[Any, list] = {}
+            for v, members in groups.items():
+                parts = _reused_domain(members, companies, v) if len(members) > 1 else [members]
+                stats["company_domains_reused"] += len(parts) > 1
+                for i, part in enumerate(parts):
+                    split[(v, i)] = part
+            groups = split
         stats[f"company_links_{scheme}"] = _link_unambiguous(cuf, groups)
     # name + country fallback, only for clusters that have no domain yet
     has_domain = {cuf.find(n) for n, r in companies.items() if r.get("domain")}
@@ -426,27 +888,61 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
                 key += ((r.get("city") or "").strip().lower(),)
             groups[key].append((r["source"], n))
     # Two different domained companies sharing a name make the name ambiguous.
-    groups = {k: m for k, m in groups.items()
+    groups = {k: _plain_filer(m, companies) for k, m in groups.items()
               if len({cuf.find(n) for _, n in m if cuf.find(n) in has_domain}) <= 1}
     stats["company_links_name"] = _link_unambiguous(cuf, groups)
     stats["company_links_name_only"] = _link_name_only(cuf, companies)
 
+    return cuf
+
+
+def build(db_path: Path = DB_PATH) -> dict[str, int]:
+    t0 = time.time()
+    sources = staged_sources()
+    metas = {k: m.META for k, m in all_connectors().items()}
+    aliases = {}
+    if ALIASES_PATH.exists():
+        raw = json.loads(ALIASES_PATH.read_text())
+        aliases = {name_key(a): name_key(c) for a, c in raw.items() if not a.startswith("_")}
+    type_overrides = {}
+    if TYPES_PATH.exists():
+        raw = json.loads(TYPES_PATH.read_text())
+        type_overrides = {name_key(n): t for n, t in raw.items() if not n.startswith("_")}
+    prev_firm, prev_company, prev_redirects = _previous_ids(db_path)
+
+    # ---- companies -------------------------------------------------------
+    companies: dict[str, dict] = {}
+    for s in sources:
+        for r in read_staging(s, "company"):
+            companies[_node(s, r["key"])] = r
+    stats: Counter = Counter()
+    cuf = link_companies(companies, stats)
     clusters: dict[str, list[str]] = defaultdict(list)
     for n in companies:
         clusters[cuf.find(n)].append(n)
+    cids, company_redirects = assign_ids("c_", clusters, prev_company, prev_redirects)
+    was = set(prev_company.values())
+    stats["company_ids_kept"] = sum(1 for i in cids.values() if i in was)
     company_id: dict[str, str] = {}
-    company_rows = []
+    company_rows, company_open, release_drop = [], [], []
     company_refs = []
+    co_fields = ("name", "domain", "country", "city", "category", "founded", "funding_total_usd")
+
+    def company_row(cid: str, recs: list[dict]) -> tuple:
+        a = _merge_attrs(recs, co_fields)
+        name = display_name([r.get("name") for r in sorted(recs, key=lambda r: -_priority(r["source"]))])
+        return (cid, name, a.get("domain"), a.get("country"), a.get("city"), a.get("category"),
+                a.get("founded"), a.get("funding_total_usd"), ",".join(sorted({r["source"] for r in recs})))
     for root, nodes in clusters.items():
-        cid = _stable_id("c_", nodes)
+        cid = cids[root]
         recs = [companies[n] for n in nodes]
-        a = _merge_attrs(recs, ("name", "domain", "country", "city", "category",
-                                "founded", "funding_total_usd"))
-        a["name"] = display_name([r.get("name") for r in sorted(recs, key=lambda r: -_priority(r["source"]))])
-        company_rows.append((cid, a.get("name"), a.get("domain"), a.get("country"),
-                             a.get("city"), a.get("category"), a.get("founded"),
-                             a.get("funding_total_usd"),
-                             ",".join(sorted({r["source"] for r in recs}))))
+        row = company_row(cid, recs)
+        company_rows.append(row)
+        opened = _open(recs)
+        if not opened:
+            release_drop.append(("c", cid))
+        elif len(opened) < len(recs) and (orow := company_row(cid, opened)) != row:
+            company_open.append(orow if orow[1] else (cid, row[1], *orow[2:]))
         for n in nodes:
             company_id[n] = cid
             r = companies[n]
@@ -460,44 +956,18 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     for s in sources:
         for r in read_staging(s, "firm"):
             firms[_node(s, r["key"])] = r
-    fuf = UnionFind()
-    for n in firms:
-        fuf.find(n)
-    for scheme in STRONG_IDS:
-        groups = defaultdict(list)
-        for n, r in firms.items():
-            v = (r.get("ids") or {}).get(scheme)
-            if v:
-                groups[str(v).lower()].append((r["source"], n))
-        stats[f"firm_links_{scheme}"] = _link_unambiguous(fuf, groups)
-    # Firms merge on name alone, within and across sources.
-    by_name: dict[str, list[str]] = defaultdict(list)
-    for n, r in firms.items():
-        k = name_key(r["name"])
-        k = aliases.get(k, k)
-        if len(k) >= MIN_NAME_KEY:
-            by_name[k].append(n)
     portfolio = _portfolios(sources, company_id)
-    for nodes in by_name.values():
-        groups = _homonyms(nodes, firms, portfolio)
-        for group in groups:
-            for other in group[1:]:
-                if fuf.find(group[0]) != fuf.find(other):
-                    fuf.union(group[0], other)
-                    stats["firm_links_name"] += 1
-        stats["firm_homonyms_kept_apart"] += len(groups) - 1
-
-    stats["firm_links_adviser"] = _link_advisers(fuf, firms)
-    stats["firm_links_stem"] = _link_stems(fuf, firms, portfolio)
-
+    fuf = link_firms(firms, portfolio, aliases, stats)
     fclusters: dict[str, list[str]] = defaultdict(list)
     for n in firms:
         fclusters[fuf.find(n)].append(n)
+    fids, firm_redirects = assign_ids("f_", fclusters, prev_firm, prev_redirects)
+    was = set(prev_firm.values())
+    stats["firm_ids_kept"] = sum(1 for i in fids.values() if i in was)
     firm_id: dict[str, str] = {}
     for root, nodes in fclusters.items():
-        fid = _stable_id("f_", nodes)
         for n in nodes:
-            firm_id[n] = fid
+            firm_id[n] = fids[root]
 
     # ---- investments -----------------------------------------------------
     investments = []
@@ -505,6 +975,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     missing = Counter()
     seen = firstseen.Register()
     track = firstseen.tracked_sources()
+    # dated public records of each company's activity, for sign_of_life
+    activity: dict[str, list[tuple[str, str | None, str | None]]] = defaultdict(list)
     for s in sources:
         rows = list(read_staging(s, "investment"))
         if s in track:
@@ -520,27 +992,44 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             investments.append((fid, cid, s, r.get("date"), r.get("round_type"),
                                 r.get("round_code"), r.get("round_amount_usd"),
                                 r.get("round_key"), 1 if r.get("lead") else None))
+            if r.get("date"):
+                activity[cid].append((s, r.get("date"), r.get("round_key")))
             round_mix[fid][r.get("round_type") or "unknown"] += 1
     stats["investments_unlinked"] = sum(missing.values())
     seen.save()
     stats.update(seen.stats)
 
-    firm_rows = []
+    firm_rows, firm_open = [], []
     firm_refs = []
+    firm_fields = ("name", "country", "city", "website", "founded", "aum_usd")
     for root, nodes in fclusters.items():
         fid = firm_id[nodes[0]]
         recs = [firms[n] for n in nodes]
-        a = _merge_attrs(recs, ("name", "country", "city", "website", "founded", "aum_usd"))
-        a["name"] = display_name([r.get("name") for r in sorted(recs, key=lambda r: -_priority(r["source"]))],
-                                 firm=True)
+
+        def attrs(recs: list[dict]) -> dict:
+            a = _merge_attrs(recs, firm_fields)
+            a["website"] = strip_userinfo(a.get("website"))
+            a["name"] = display_name([r.get("name") for r in sorted(recs, key=lambda r: -_priority(r["source"]))],
+                                     firm=True)
+            return a
+        a = attrs(recs)
         hints = [(r["source"], r.get("type_hint")) for r in sorted(recs, key=lambda r: -_priority(r["source"]))]
         override = next((type_overrides[name_key(r["name"])] for r in recs
                          if name_key(r["name"]) in type_overrides), None)
         ftype = override or classify(a["name"], [h for h in hints if h[1]],
                                      round_mix.get(fid, Counter()))
-        firm_rows.append((fid, a["name"], ftype, a.get("country"), a.get("city"),
-                          a.get("website"), a.get("founded"), a.get("aum_usd"),
-                          ",".join(sorted({r["source"] for r in recs}))))
+        row = (fid, a["name"], ftype, a.get("country"), a.get("city"), a.get("website"), a.get("founded"),
+               a.get("aum_usd"), ",".join(sorted({r["source"] for r in recs})))
+        firm_rows.append(row)
+        opened = _open(recs)
+        if not opened:
+            release_drop.append(("f", fid))
+        elif len(opened) < len(recs):
+            o = attrs(opened)
+            orow = (fid, o["name"] or a["name"], ftype, o.get("country"), o.get("city"), o.get("website"),
+                    o.get("founded"), o.get("aum_usd"), ",".join(sorted({r["source"] for r in opened})))
+            if orow != row:
+                firm_open.append(orow)
         for n in nodes:
             r = firms[n]
             firm_refs.append((fid, r["source"], r["key"], r["name"], None, None))
@@ -557,17 +1046,27 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             if not cid:
                 continue
             o = {"status": r["status"], "basis": r["basis"], "as_of": r["as_of"],
-                 "date": r.get("date"), "source": s, "detail": r.get("detail"),
+                 "date": r.get("date"), "source": s, "detail": scrub(r.get("detail")),
                  "url": r.get("url")}
             per_company[cid].append(o)
             outcome_rows.append((cid, s, o["status"], o["basis"], o["as_of"], o["date"],
                                  o["detail"], o["url"]))
-    status_rows = []
+    status_rows, status_open = [], []
     for cid, outs in per_company.items():
-        best = resolve_status(outs)
-        rep = resolve_status([o for o in outs if o["basis"] == "reported"])
-        status_rows.append((cid, best["status"], best["basis"], best["as_of"], best.get("date"),
-                            best["source"], rep["status"] if rep else None))
+        acts = activity.get(cid, [])
+        row = _status_row(cid, outs, sign_of_life(acts, outs))
+        status_rows.append(row)
+        if any(o["source"] in NOT_REDISTRIBUTED for o in outs) or \
+                any(a[0] in NOT_REDISTRIBUTED for a in acts):
+            open_outs = [o for o in outs if o["source"] not in NOT_REDISTRIBUTED]
+            open_acts = [a for a in acts if a[0] not in NOT_REDISTRIBUTED]
+            orow = _status_row(cid, open_outs, sign_of_life(open_acts, open_outs))
+            if orow != row:
+                status_open.append(orow)
+    stats["status_closure_outlived"] = sum(
+        1 for r in status_rows if r[1] != "closed"
+        and any(o["status"] == "closed" and o["basis"] == "reported" for o in per_company[r[0]]))
+    del activity
 
     # ---- funds -----------------------------------------------------------
     fund_rows = []
@@ -593,6 +1092,11 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     db.executemany("INSERT INTO outcome VALUES (?,?,?,?,?,?,?,?)", outcome_rows)
     db.executemany("INSERT INTO company_status VALUES (?,?,?,?,?,?,?)", status_rows)
     db.executemany("INSERT OR IGNORE INTO fund VALUES (?,?,?,?,?,?,?,?)", fund_rows)
+    db.executemany("INSERT INTO firm_open VALUES (?,?,?,?,?,?,?,?,?)", firm_open)
+    db.executemany("INSERT INTO company_open VALUES (?,?,?,?,?,?,?,?,?)", company_open)
+    db.executemany("INSERT INTO status_open VALUES (?,?,?,?,?,?,?)", status_open)
+    db.executemany("INSERT OR IGNORE INTO release_drop VALUES (?,?)", release_drop)
+    db.executemany("INSERT OR REPLACE INTO id_redirect VALUES (?,?)", firm_redirects + company_redirects)
     for s in sources:
         counts = json.loads((ROOT / "data" / "staging" / s / "_counts.json").read_text()) \
             if (ROOT / "data" / "staging" / s / "_counts.json").exists() else {}
@@ -610,5 +1114,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
 
     stats.update({"sources": len(sources), "firms": len(firm_rows), "companies": len(company_rows),
                   "investments": len(investments), "outcomes": len(outcome_rows),
-                  "funds": len(fund_rows), "seconds": round(time.time() - t0)})
+                  "funds": len(fund_rows), "firm_open": len(firm_open), "company_open": len(company_open),
+                  "status_open": len(status_open), "release_drop": len(release_drop),
+                  "id_redirects": len(firm_redirects) + len(company_redirects),
+                  "seconds": round(time.time() - t0)})
     return dict(stats)

@@ -275,12 +275,17 @@ def gate(old: dict | None, new: dict) -> str | None:
 
 def _export(run: Run) -> str:
     from vcindex.export import build
+    tests = [s for s in run.steps if s["step"] == "tests"]
+    if tests and not tests[-1]["ok"]:
+        # no candidate from broken code, and none left over for `accept` to publish
+        CANDIDATE.unlink(missing_ok=True)
+        run.held = "the tests failed"
+        return f"held back: {run.held}; no candidate was built"
     with held("graph", wait=True):
         build(out=CANDIDATE)
     new = summary(json.loads(CANDIDATE.read_text()))
     old = summary(json.loads(SITE_DATA.read_text())) if SITE_DATA.exists() else None
-    tests = [s for s in run.steps if s["step"] == "tests"]
-    run.held = "the tests failed" if tests and not tests[-1]["ok"] else gate(old, new)
+    run.held = gate(old, new)
     if run.held:
         return f"held back: {run.held}; the candidate is at {CANDIDATE.relative_to(ROOT)}"
     CANDIDATE.replace(SITE_DATA)
@@ -496,7 +501,11 @@ def accept() -> str | int:
     STATE.write_text(json.dumps(state, indent=1, sort_keys=True))
     out = f"published {json.dumps(new)}"
     if _load(PUBLISH).get("pages"):
-        out += f"; {publish()}"
+        try:
+            out += f"; {publish()}"
+        except Incomplete as e:
+            print(f"{out}; {e}", file=sys.stderr)
+            return 3
     return out
 
 
@@ -505,7 +514,7 @@ RELEASE_TAG = "data-latest"
 # Sources whose terms forbid passing their data on (no redistribution, personal use only,
 # or permission first): the released database leaves their rows out. The index still
 # uses them; only the bulk download omits them.
-NOT_REDISTRIBUTED = ("crunchbase2013", "500global", "ef", "plugandplay", "sequoia", "accel")
+from .records import NOT_REDISTRIBUTED  # noqa: E402  (kept importable from here)
 RELEASE_NOTES = ("The whole graph as one SQLite file (gunzip, then open with sqlite3 or run "
                  "`python3 -m vcgraph.api`), less the sources whose terms forbid redistribution "
                  "(listed in the meta table, key release_omits). Every row keeps its source; see DATA-LICENSE.md. "
@@ -521,22 +530,52 @@ def _gh() -> str:
     return shutil.which("gh") or "/opt/homebrew/bin/gh"
 
 
+class Incomplete(RuntimeError):
+    """The site went out, but part of the publish failed (the API kept its last build)."""
+
+
+def published_matches(state: dict, doc: dict) -> str | None:
+    """Why the site's data isn't the export the state records as published, or None.
+    Only `_export` and `accept` put an export in place, and both record it; data
+    that matches no record (a hand edit, a half-finished run) must not go out."""
+    rec = state.get("published") or {}
+    if not rec:
+        return "no export is recorded as published"
+    have = summary(doc)
+    diff = [k for k in have if k in rec and rec[k] != have[k]] + [k for k in have if k not in rec]
+    return f"site/data/vcindex.json differs from the published record in {', '.join(diff)}" if diff else None
+
+
 def publish(run: "Run | None" = None, database: bool = False) -> str:
     """Copy the published site to the gh-pages branch of `origin` (GitHub Pages serves it)
     and, every `release_days`, the database to the data-latest release. Off unless
-    data/publish.json says {"pages": true}."""
+    data/publish.json says {"pages": true}. One publish at a time; it refuses site data
+    that isn't the recorded export, and raises Incomplete when the API couldn't be
+    rebuilt (the site still goes out, with the last API build)."""
     cfg = _load(PUBLISH)
     if not cfg.get("pages"):
         return 'publishing is off: data/publish.json lacks "pages": true'
+    with held("publish", wait=True):
+        return _publish(cfg, run, database)
+
+
+def _publish(cfg: dict, run: "Run | None", database: bool) -> str:
+    state = run.state if run else _load(STATE)
+    with held("graph", wait=True):
+        why = published_matches(state, json.loads(SITE_DATA.read_text())) if SITE_DATA.exists() \
+            else "there is no site/data/vcindex.json"
+    if why:
+        raise RuntimeError(f"not published: {why}")
     remote = _git("remote", "get-url", "origin")
     who = ("-c", f"user.name={_git('config', 'user.name')}", "-c", f"user.email={_git('config', 'user.email')}")
-    notes = []
+    notes, failed = [], False
     try:  # the API as static files beside the site; on failure the last build stays
         from .staticapi import build as build_api
         api = build_api()
         notes.append(f"API: {api['firms']} firms, {api['companies']} companies")
-    except Exception as e:  # noqa: BLE001 - publish the site regardless
+    except Exception as e:  # noqa: BLE001 - publish the site regardless, then say it failed
         notes.append(f"API not rebuilt: {e!r}"[:200])
+        failed = True
     cred = ("-c", "credential.helper=", "-c", f"credential.helper=!{_gh()} auth git-credential")
     with tempfile.TemporaryDirectory() as t:
         with held("graph", wait=True):
@@ -548,7 +587,6 @@ def publish(run: "Run | None" = None, database: bool = False) -> str:
         # one commit, replaced each night: old builds don't pile up in the repository
         _git(*cred, "push", "-q", "--force", remote, "gh-pages", cwd=Path(t))
     notes.insert(0, "site pushed to gh-pages")
-    state = run.state if run else _load(STATE)
     last = (state.get("db_release") or "")[:10]
     if database or not last or (dt.date.today() - dt.date.fromisoformat(last)).days >= cfg.get("release_days", 7):
         notes.append(_release_db())
@@ -557,45 +595,81 @@ def publish(run: "Run | None" = None, database: bool = False) -> str:
             run.save()
         else:
             STATE.write_text(json.dumps(state, indent=1, sort_keys=True))
+    if failed:
+        raise Incomplete("; ".join(notes))
     return "; ".join(notes)
 
 
 def release_copy(dest: Path, src: Path | None = None) -> None:
-    """A copy of the graph without the sources that may not be redistributed."""
+    """A copy of the graph without the sources that may not be redistributed:
+    their rows go, and so do the values they alone supplied. The resolver keeps the
+    redistributable view of each firm, company and status beside the full one
+    (firm_open, company_open, status_open; release_drop for entities only those
+    sources know); this applies it and removes the helper tables."""
     with held("graph", wait=True):
         shutil.copyfile(src or DATA / "vcgraph.sqlite", dest)
     db = sqlite3.connect(dest)
+    have = {n for n, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     q = ",".join("?" * len(NOT_REDISTRIBUTED))
-    restate = [r[0] for r in db.execute(f"SELECT company_id FROM company_status WHERE source IN ({q})",
+    # companies whose status may rest on a left-out source, found before those rows go
+    restate = [r[0] for r in db.execute(f"SELECT DISTINCT company_id FROM outcome WHERE source IN ({q})",
                                         NOT_REDISTRIBUTED)]
     for t in ("investment", "outcome", "firm_ref", "company_ref", "fund", "company_status", "source"):
         db.execute(f"DELETE FROM {t} WHERE {'id' if t == 'source' else 'source'} IN ({q})", NOT_REDISTRIBUTED)
-    # a status that rested on a left-out source: pick it again from the outcomes that remain
-    from .resolve import resolve_status
-    rows = []
-    for i in range(0, len(restate), 900):
-        part = restate[i:i + 900]
-        outs: dict[str, list[dict]] = defaultdict(list)
-        for cid, src, status, basis, as_of, date in db.execute(
-                f"SELECT company_id, source, status, basis, as_of, date FROM outcome "
-                f"WHERE company_id IN ({','.join('?' * len(part))})", part):
-            outs[cid].append({"source": src, "status": status, "basis": basis, "as_of": as_of or "",
-                              "date": date})
-        for cid, o in outs.items():
-            best = resolve_status(o)
-            rep = resolve_status([x for x in o if x["basis"] == "reported"])
-            rows.append((cid, best["status"], best["basis"], best["as_of"], best.get("date"),
-                         best["source"], rep["status"] if rep else None))
-    db.executemany("INSERT OR REPLACE INTO company_status VALUES (?,?,?,?,?,?,?)", rows)
-    db.execute("DELETE FROM company WHERE id NOT IN (SELECT company_id FROM company_ref) "
-               "AND id NOT IN (SELECT company_id FROM investment) AND id NOT IN (SELECT company_id FROM outcome)")
-    db.execute("DELETE FROM firm WHERE id NOT IN (SELECT firm_id FROM firm_ref) "
-               "AND id NOT IN (SELECT firm_id FROM investment) AND id NOT IN (SELECT firm_id FROM fund)")
+    if "release_drop" in have:  # firms and companies known only from left-out sources
+        for kind, table, col, refs in (
+                ("f", "firm", "firm_id", ("investment", "firm_ref", "fund")),
+                ("c", "company", "company_id", ("investment", "company_ref", "outcome", "company_status"))):
+            ids = "SELECT id FROM release_drop WHERE kind = ?"
+            for t in refs:
+                db.execute(f"DELETE FROM {t} WHERE {col} IN ({ids})", (kind,))
+            db.execute(f"DELETE FROM {table} WHERE id IN ({ids})", (kind,))
+    for table in ("firm", "company"):  # values coalesced from the remaining sources only
+        if f"{table}_open" in have:
+            cols = ",".join(c[1] for c in db.execute(f"PRAGMA table_info({table})"))
+            db.execute(f"INSERT OR REPLACE INTO {table} ({cols}) SELECT {cols} FROM {table}_open "
+                       f"WHERE id IN (SELECT id FROM {table})")
+    if "status_open" in have:
+        db.execute("DELETE FROM company_status WHERE company_id IN "
+                   "(SELECT company_id FROM status_open WHERE status IS NULL)")
+        cols = ",".join(c[1] for c in db.execute("PRAGMA table_info(company_status)"))
+        db.execute(f"INSERT OR REPLACE INTO company_status ({cols}) SELECT {cols} FROM status_open "
+                   "WHERE status IS NOT NULL AND company_id IN (SELECT id FROM company)")
+    else:  # a graph built before status_open: pick each such status again from what remains
+        from .resolve import resolve_status
+        rows, gone_status = [], []
+        for i in range(0, len(restate), 900):
+            part = restate[i:i + 900]
+            outs: dict[str, list[dict]] = defaultdict(list)
+            for cid, src_, status, basis, as_of, date in db.execute(
+                    f"SELECT company_id, source, status, basis, as_of, date FROM outcome "
+                    f"WHERE company_id IN ({','.join('?' * len(part))})", part):
+                outs[cid].append({"source": src_, "status": status, "basis": basis, "as_of": as_of or "",
+                                  "date": date})
+            gone_status += [cid for cid in part if cid not in outs]
+            for cid, o in outs.items():
+                best = resolve_status(o)
+                rep = resolve_status([x for x in o if x["basis"] == "reported"])
+                rows.append((cid, best["status"], best["basis"], best["as_of"], best.get("date"),
+                             best["source"], rep["status"] if rep else None))
+        db.executemany("DELETE FROM company_status WHERE company_id = ?", [(c,) for c in gone_status])
+        db.executemany("INSERT OR REPLACE INTO company_status VALUES (?,?,?,?,?,?,?)", rows)
+    # entities nothing redistributable mentions any more (NOT EXISTS: fund.firm_id is often NULL,
+    # which would make NOT IN match nothing)
+    db.execute("DELETE FROM company WHERE NOT EXISTS (SELECT 1 FROM company_ref r WHERE r.company_id = company.id) "
+               "AND NOT EXISTS (SELECT 1 FROM investment i WHERE i.company_id = company.id) "
+               "AND NOT EXISTS (SELECT 1 FROM outcome o WHERE o.company_id = company.id)")
+    db.execute("DELETE FROM firm WHERE NOT EXISTS (SELECT 1 FROM firm_ref r WHERE r.firm_id = firm.id) "
+               "AND NOT EXISTS (SELECT 1 FROM investment i WHERE i.firm_id = firm.id) "
+               "AND NOT EXISTS (SELECT 1 FROM fund u WHERE u.firm_id = firm.id)")
+    db.execute("DELETE FROM company_status WHERE company_id NOT IN (SELECT id FROM company)")
     gone = set(NOT_REDISTRIBUTED)
     for t in ("firm", "company"):
         rows = [(",".join(x for x in (v or "").split(",") if x not in gone), k)
                 for k, v in db.execute(f"SELECT id, sources FROM {t}") if gone & set((v or "").split(","))]
         db.executemany(f"UPDATE {t} SET sources = ? WHERE id = ?", rows)
+    for t in ("firm_open", "company_open", "status_open", "release_drop"):
+        db.execute(f"DROP TABLE IF EXISTS {t}")
     db.execute("INSERT OR REPLACE INTO meta VALUES ('release_omits', ?)", (",".join(NOT_REDISTRIBUTED),))
     db.commit()
     db.execute("VACUUM")

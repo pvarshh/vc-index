@@ -70,7 +70,7 @@ from typing import Any, Iterator
 
 from ..http import user_agent
 from ..normalize import name_key
-from ..records import KINDS, RAW_DIR, StagingWriter
+from ..records import _FIELDS, KINDS, RAW_DIR, StagingWriter
 
 SOURCE = "sec_form_d"
 _RAW = RAW_DIR / SOURCE
@@ -767,7 +767,8 @@ _LIVE_TABLES = {
                  "ISPOOLEDINVESTMENTFUNDTYPE", "SALE_DATE", "YETTOOCCUR",
                  "TOTALOFFERINGAMOUNT", "TOTALAMOUNTSOLD"),
     "ISSUERS": ("ACCESSIONNUMBER", "IS_PRIMARYISSUER_FLAG", "CIK", "ENTITYNAME", "CITY",
-                "STATEORCOUNTRY", "STATEORCOUNTRYDESCRIPTION", "YEAROFINC_VALUE_ENTERED"),
+                "STATEORCOUNTRY", "STATEORCOUNTRYDESCRIPTION", "YEAROFINC_VALUE_ENTERED",
+                "ENTITYTYPE", "YEAROFINC_TIMESPAN_CHOICE"),
     "RELATEDPERSONS": ("ACCESSIONNUMBER", "FIRSTNAME", "MIDDLENAME", "LASTNAME", "CITY",
                        "STATEORCOUNTRY", "STATEORCOUNTRYDESCRIPTION", "ZIPCODE",
                        "RELATIONSHIP_1", "RELATIONSHIP_2", "RELATIONSHIP_3"),
@@ -810,7 +811,8 @@ def submission_rows(acc: str, txt: str) -> dict[str, list[list[str]]] | None:
         if i is not None:
             out["ISSUERS"].append([acc, flag, t(i, "cik"), t(i, "entityName"), t(i, "issuerAddress/city"),
                                    t(i, "issuerAddress/stateOrCountry"),
-                                   t(i, "issuerAddress/stateOrCountryDescription"), t(i, "yearOfInc/value")])
+                                   t(i, "issuerAddress/stateOrCountryDescription"), t(i, "yearOfInc/value"),
+                                   t(i, "entityType"), _inc_span(i)])
     for p in root.findall("relatedPersonsList/relatedPersonInfo"):
         rel = [r.text.strip() for r in p.findall("relatedPersonRelationshipList/relationship") if r.text]
         out["RELATEDPERSONS"].append([acc, t(p, "relatedPersonName/firstName"),
@@ -819,6 +821,16 @@ def submission_rows(acc: str, txt: str) -> dict[str, list[list[str]]] | None:
                                       t(p, "relatedPersonAddress/stateOrCountryDescription"),
                                       t(p, "relatedPersonAddress/zipCode"), *(rel + ["", "", ""])[:3]])
     return out
+
+
+def _inc_span(issuer) -> str:
+    """The data sets' YEAROFINC_TIMESPAN_CHOICE from a Form D XML issuer."""
+    y = issuer.find("yearOfInc") if issuer is not None else None
+    for tag in ("overFiveYears", "withinFiveYears", "yetToBeFormed"):
+        el = y.find(tag) if y is not None else None
+        if el is not None and (el.text or "").strip().lower() == "true":
+            return tag
+    return ""
 
 
 def fetch_live() -> None:
@@ -1149,8 +1161,10 @@ def parse() -> dict[str, int]:
     comps: dict[str, list] = {}
     # company CIK -> {(person key, postal code): first filing date naming them a director}
     directors: dict[str, dict[tuple[str, str], str]] = defaultdict(dict)
-    officer_at: set[int] = set()  # hash((person key, company CIK)) of executive officers
+    officer_at: set[int] = set()  # hash((person key, company CIK)) of executive officers or promoters
     officers: Counter = Counter()  # person key -> companies they are an executive officer of
+    exec_seen: set[int] = set()
+    issuer = _Issuers()
     fund_like: set[str] = set()
     stats: Counter = Counter()
 
@@ -1174,7 +1188,8 @@ def parse() -> dict[str, int]:
             for row in _tsv(zf, "ISSUERS", ("ACCESSIONNUMBER", "IS_PRIMARYISSUER_FLAG", "CIK",
                                             "ENTITYNAME", "CITY", "STATEORCOUNTRY",
                                             "STATEORCOUNTRYDESCRIPTION",
-                                            "YEAROFINC_VALUE_ENTERED")):
+                                            "YEAROFINC_VALUE_ENTERED", "ENTITYTYPE",
+                                            "YEAROFINC_TIMESPAN_CHOICE")):
                 if row[0] in offs:
                     issuers[row[0]].append(row[1:])
             fund_accs: dict[str, str] = {}
@@ -1237,6 +1252,7 @@ def parse() -> dict[str, int]:
                     y = r[6].strip()
                     if y.isdigit() and 1800 <= int(y) <= 2100:
                         rec[5] = int(y)
+                    issuer.note(c, fdate, r[7], r[8])
                     if i == 0 and fnum:
                         sold = amount(total_sold)
                         if rec[6] is None:
@@ -1257,11 +1273,13 @@ def parse() -> dict[str, int]:
                     if not rp:
                         continue
                     if cc:
-                        if rp[0] == "person" and "Executive Officer" in (r1, r2, r3):
+                        rels = (r1, r2, r3)
+                        if rp[0] == "person" and ("Executive Officer" in rels or "Promoter" in rels):
                             ok = name_key(rp[1])
                             h = hash((ok, cc))
-                            if h not in officer_at:
-                                officer_at.add(h)
+                            officer_at.add(h)
+                            if "Executive Officer" in rels and h not in exec_seen:
+                                exec_seen.add(h)
                                 officers[ok] += 1
                         # a director of a company, at an address: matched later with
                         # the people named on venture funds' own filings
@@ -1290,15 +1308,21 @@ def parse() -> dict[str, int]:
     # a name on the executive officers of several companies belongs to several
     # people ('Jason Smith'): matching such a name alone would join strangers
     common = {k for k, n in officers.items() if n >= COMMON_NAME_OFFICER}
-    del officer_at, officers
+    del officers, exec_seen
     stats["common_names"] = len(common)
+    issuer.officer_at = officer_at
     with StagingWriter(SOURCE) as w:
         names = {c: rec[0] for c, rec in comps.items()}
+        for c, rec in comps.items():
+            issuer.industry[c] = rec[4]
+            if rec[5]:
+                issuer.founded[c] = rec[5]
         _emit_companies(w, comps, fund_like | set(funds), stats)
         del comps
-        links, hubs = _emit_funds(w, funds, stats)
+        links, hubs, firm_names = _emit_funds(w, funds, stats)
+        issuer.firm_names = firm_names
         _emit_board_seats(w, funds, links, hubs, directors, names, fund_like | set(funds), common,
-                          stats)
+                          stats, issuer)
         counts = dict(w.counts)
     print("  " + ", ".join(f"{k}={v}" for k, v in sorted(stats.items())), flush=True)
     return counts
@@ -1412,6 +1436,11 @@ def _emit_funds(w: StagingWriter, funds: dict[str, _Fund], stats: Counter) -> tu
                               "type_hint": "vc" if n_vc >= n_pe else "private_equity"}
 
     canon = _families(funds, links, firms, hubs)
+    # every name a firm's merged families went by, for the board-seat rule that a
+    # firm is never credited with a company named like itself
+    firm_names: dict[str, set[str]] = defaultdict(set)
+    for k, rec in firms.items():
+        firm_names[canon.get(k, k)].add(rec["name"])
     stats["fund_families_merged"] = sum(k != v for k, v in canon.items())
     links = {c: (canon.get(k, k), tier) for c, (k, tier) in links.items()}
     firms = {k: rec for k, rec in firms.items() if canon.get(k, k) == k}
@@ -1429,10 +1458,48 @@ def _emit_funds(w: StagingWriter, funds: dict[str, _Fund], stats: Counter) -> tu
     for rec in firms.values():
         w.write(rec)
     stats["firms"] = len(firms)
-    return links, hubs
+    return links, hubs, firm_names
 
 
 FAMILY_HUB = 15  # a person on this many firms' funds is a fund administrator, not a partner
+# words that name one of a firm's fund programs, not the firm ('Redpoint Omega',
+# 'Benchmark Founders'' Fund')
+_PROGRAM = {"omega", "founders", "select", "growth", "seed", "scout", "annex", "opportunity",
+            "opportunities", "expansion", "leaders", "entrepreneurs", "crossover", "infrastructure",
+            "ai", "bio", "climate", "health", "excelsior", "parallel", "affiliates", "principals"}
+# words that make a firm's own name of a family's shared words: 'Redpoint Ventures'
+_FIRM_WORDS = {"capital", "partners", "ventures", "venture", "vc", "investments", "equity",
+               "management", "group", "associates", "advisors", "advisers", "holdings"}
+
+
+def _family_name(members: list[tuple[str, int]]) -> str:
+    """The name a family of fund programs [(name, funds)] goes by. Where all their
+    names start with the same distinctive words: those words if they end in a firm
+    word ('Notable Capital' over 'Notable Capital Holdings'; 'SoGal Ventures' for
+    'SoGal Ventures Nova' and 'SoGal Ventures Rise'), else the member named just
+    those and firm words, with the most funds ('Redpoint Ventures' over 'Redpoint
+    Omega'). Otherwise the shortest name not named for a program. Never a bare
+    shared word: resolve merges firms on name alone, and 'Domain' would join every
+    other Domain."""
+    ordered = sorted(members, key=lambda x: (-x[1], len(x[0]), x[0]))
+    toks = [n.split() for n, _ in ordered]
+    low = [[re.sub(r"[^a-z0-9]", "", t.lower()) for t in ts] for ts in toks]
+    k = 0
+    while all(len(w) > k for w in low) and len({w[k] for w in low}) == 1:
+        k += 1
+    if any(len(w) >= 2 and w not in _GENERIC for w in low[0][:k]):
+        exact = next((n for (n, _), w in zip(ordered, low) if len(w) == k), None)
+        if low[0][k - 1] in _FIRM_WORDS:
+            return exact or " ".join(toks[0][:k])
+        for (n, _), w in zip(ordered, low):
+            if all(x in _FIRM_WORDS for x in w[k:] if x) and len(w) > k:
+                return n
+        if exact:
+            return exact
+
+    def program(n: str) -> bool:
+        return bool(set(re.findall(r"[a-z]+", n.lower())) & _PROGRAM)
+    return min(ordered, key=lambda x: (program(x[0]), len(x[0]), -x[1], x[0]))[0]
 
 
 def _first_word(name: str) -> str | None:
@@ -1452,7 +1519,9 @@ def _families(funds: dict[str, _Fund], links: dict[str, tuple[str, str]],
     names agree: one a prefix of the other with a person in common, or the same
     first word with two. Two registered advisers (CRD numbers) are never joined.
     Returns key -> canonical key for keys that were joined: the adviser's key if
-    there is one, else the shortest name."""
+    there is one, else the shortest name. Unless it is an adviser, the canonical
+    record is renamed for the family (_family_name: 'Redpoint Ventures', not
+    'Redpoint Omega') and lists the other names as aliases."""
     people: dict[str, set[str]] = defaultdict(set)
     size: Counter = Counter()
     for c, (k, _tier) in links.items():
@@ -1498,6 +1567,12 @@ def _families(funds: dict[str, _Fund], links: dict[str, tuple[str, str]],
                 ks, key=lambda k: (len(firms[k]["name"]), -size[k], k))
             for k in ks:
                 canon[k] = best
+            name = firms[best]["name"] if best in crd_of else _family_name(
+                [(firms[k]["name"], size[k]) for k in ks])
+            others = sorted({firms[k]["name"] for k in ks} - {name})
+            firms[best]["name"] = name
+            if others and "aliases" in _FIELDS["firm"]:
+                firms[best]["aliases"] = others
     return canon
 
 
@@ -1509,11 +1584,24 @@ def _postal(z: str) -> str:
 
 # Issuers that are investment vehicles themselves, not companies
 _VEHICLE = re.compile(r"\b(syndicate|spv|co-?invest\w*|funds?\d*|angels?|investors|series\s+\w+|"
-                      r"ventures|capital|partners)\b|\ba series of\b|techstars|y combinator|"
+                      r"ventures|capital|partners|investments|investco|acquisitions?)\b|"
+                      r"\bholdings,?\s+l\.?\s?l\.?\s?c\b|\ba series of\b|techstars|y combinator|"
                       r"\s-\s(19|20)\d\d\s-\s\d+$|"
                       # a buyout's holding companies: no startup behind the name
                       r"\b(topco|holdco|bidco|midco|reit)\b|\bparent(,?\s+(inc|llc|corp|co)\.?)?$|\bdeal\s*\d+\b", re.I)
 MAX_BOARDS = 60  # a "director" of more companies than this is a platform's officer
+# Form D industry groups of issuers that are not startups: funds, banks, insurers,
+# property, oil and gas wells, restaurants
+_NON_STARTUP = {"investing", "pooled investment fund", "commercial banking", "banking",
+                "investment banking", "insurance", "reits and finance", "residential", "commercial",
+                "construction", "other real estate", "real estate", "oil and gas", "restaurants"}
+# entity types that are not a startup's corporation
+_NOT_CORPORATION = {"limited liability company", "limited partnership", "general partnership",
+                    "business trust"}
+_LLC_LP = re.compile(r"\b(l\.?\s?l\.?\s?c|l\.?\s?p|l\.?\s?l\.?\s?l\.?\s?p|limited partnership)\.?$", re.I)
+OLD_CIK = 1_100_000  # CIKs below this were assigned before 2000: an established filer
+ESTABLISHED_YEARS = 15  # incorporated this long before a seat: no startup round
+NEW_FIRM_YEAR = 2016  # a first venture fund from this year on is the firm's first
 _ADV_PEOPLE = RAW_DIR / "sec_adv" / "derived" / "adviser_people.tsv"
 # Form ADV roles: partners and managing members invest; officers who only run the
 # office (finance, compliance, legal, operations) rarely sit on startups' boards
@@ -1521,84 +1609,127 @@ _STRONG_ROLE = re.compile(r"PARTNER|FOUNDER|MANAGING|\bCEO\b|CHIEF EXECUTIVE|CHA
 _ROLE = re.compile(r"PRESIDENT|\bCIO\b|INVESTMENT|MEMBER|PRINCIPAL|OWNER|SHAREHOLDER|MANAGER|"
                    r"DIRECTOR|\bGP\b", re.I)
 _OFFICE_ROLE = re.compile(r"COMPLIAN|\bCCO\b|\bCFO\b|FINANC|OPERAT|\bCOO\b|COUNSEL|LEGAL|"
-                          r"SECRETARY|TREASURER|CONTROLLER|ACCOUNT|PEOPLE|TECHNOLOGY|\bCTO\b|"
-                          r"HUMAN|ADMIN|RISK|\bTAX\b|RELATIONS|MARKETING|TRUSTEE", re.I)
+                          r"SECRETARY|TREASURER|CONTROLLER|ACCOUNT|PEOPLE|CHIEF TECHNOLOGY|"
+                          r"TECHNOLOGY OFFICER|\bCTO\b|HUMAN|ADMIN|RISK|\bTAX\b|RELATIONS|"
+                          r"MARKETING|TRUSTEE", re.I)
+_LEAD_ROLE = re.compile(r"MANAGING (MEMBER|PARTNER)|GENERAL PARTNER|FOUNDER|\bCEO\b|"
+                        r"CHIEF EXECUTIVE|\bGP\b", re.I)
+_PASSIVE = re.compile(r"\bLIMITED PARTNERS?\b", re.I)
 
 
 def invests(title: str) -> bool:
-    """A Form ADV Schedule A role held by someone who makes investments."""
-    return bool(_STRONG_ROLE.search(title)) or (
-        bool(_ROLE.search(title)) and not _OFFICE_ROLE.search(title))
+    """A Form ADV Schedule A role held by someone who makes investments. A firm's
+    lead (managing member, general partner, founder) invests whatever else they do:
+    at a small firm the founder is its compliance officer too. Otherwise an office
+    role outweighs a partner title ('PARTNER & GROUP COO' runs the office), and a
+    limited partner only put money in the fund."""
+    t = _PASSIVE.sub(" ", title)
+    if _LEAD_ROLE.search(t):
+        return True
+    if _OFFICE_ROLE.search(t):
+        return False
+    return bool(_STRONG_ROLE.search(t)) or bool(_ROLE.search(t))
 
 
-def _load_adv_people() -> dict[str, list[tuple[str, int, int]]]:
-    """Adviser CRD -> [(person key, first year, last year)] for the owners and
-    officers who invest, from the sec_adv connector's side output. Only advisers
-    whose private funds are mostly venture funds: a multi-strategy adviser's
-    Schedule A names its buyout and credit partners too."""
+def _load_adv_people() -> tuple[dict[str, list[tuple[str, int, int]]],
+                                 dict[tuple[str, str], tuple[int, int]]]:
+    """From the sec_adv connector's side output:
+    - adviser CRD -> [(person key, first year, last year)] for the owners and
+      officers who invest, at advisers whose private funds are mostly venture
+      funds (a multi-strategy adviser's Schedule A names its buyout and credit
+      partners too);
+    - (firm key 'crd:N', person key) -> (first year, last year) for everyone the
+      adviser names, whatever the role: the years the person was at the firm."""
     out: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
+    tenure: dict[tuple[str, str], tuple[int, int]] = {}
     if not _ADV_PEOPLE.exists():
-        return out
+        return out, tenure
     venture = {v[0] for v in _load_adv_links().values() if v[4] == "vc"}
     with open(_ADV_PEOPLE, encoding="utf-8") as f:
         next(f, None)
         for line in f:
             p = line.rstrip("\n").split("\t")
-            if (len(p) >= 6 and p[0] in venture and p[4].isdigit() and p[5][:4].isdigit()
-                    and invests(p[3])):
-                last = int(p[5][:4])
-                out[p[0]].append((p[1], max(int(p[4]), last - 30), last))
-    return out
+            if len(p) < 6 or not p[4].isdigit() or not p[5][:4].isdigit():
+                continue
+            last = int(p[5][:4])
+            first = max(int(p[4]), last - 30)
+            fk = f"crd:{p[0]}"
+            lo, hi = tenure.get((fk, p[1]), (first, last))
+            tenure[(fk, p[1])] = (min(lo, first), max(hi, last))
+            if p[0] in venture and invests(p[3]):
+                out[p[0]].append((p[1], first, last))
+    return out, tenure
+
+
 NAME_MAX_BOARDS = 40  # a name on more boards than this is usually several people
 COMMON_NAME_OFFICER = 4  # or an executive officer of this many companies
+_NOT_A_NAME = {"llc", "lp", "llp", "lllp", "inc", "corp", "corporation", "co", "company", "ltd",
+               "limited", "l", "p", "c", "plc", "gmbh"}
+
+
+def _own_name(issuer: str, firm_names) -> bool:
+    """A company named like the firm itself ('M13 Holdings Company, LLC' for M13,
+    'Vitalize Investments, LLC' for VitalizeVC): its own entity, not a startup."""
+    def words(n: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z0-9]+", n.lower()) if w not in _GENERIC and w not in _NOT_A_NAME}
+    iw = words(issuer)
+    if not iw:
+        return False
+    for fn in firm_names:
+        fw = words(fn)
+        if fw and all(w in fw or any(x.startswith(w) and x[len(w):] in ("vc", "ventures", "capital")
+                                     for x in fw) for w in iw):
+            return True
+    return False
+
+
+class _Issuers:
+    """What the board-seat rules need to know about each issuing company (CIK)."""
+
+    def __init__(self) -> None:
+        self.etype: dict[str, str] = {}            # latest entity type, lower case
+        self.over5: dict[str, int] = {}            # first filing year saying "incorporated over five years ago"
+        self.filed: dict[str, set[str]] = defaultdict(set)  # filing dates
+        self.industry: dict[str, str] = {}
+        self.founded: dict[str, int] = {}          # year of incorporation, where given
+        self.officer_at: set[int] = set()          # hash((person key, CIK)): its executive officers, promoters
+        self.firm_names: dict[str, set[str]] = {}  # firm key -> every name its funds went by
+
+    def note(self, c: str, fdate: str, etype: str, span: str) -> None:
+        if etype.strip():
+            self.etype[c] = etype.strip().lower()
+        if span.strip().lower().startswith("over"):
+            self.over5[c] = min(self.over5.get(c, 9999), int(fdate[:4]))
+        self.filed[c].add(fdate)
+
+    def established(self, c: str, year: int) -> bool:
+        """Incorporated more than ESTABLISHED_YEARS before `year`."""
+        f = self.founded.get(c)
+        if f and year - f > ESTABLISHED_YEARS:
+            return True
+        o = self.over5.get(c)  # incorporated before o - 5
+        return o is not None and o <= year - (ESTABLISHED_YEARS - 5)
+
+    def corporation(self, c: str, name: str) -> bool:
+        et = self.etype.get(c)
+        if et:
+            return et not in _NOT_CORPORATION
+        return not _LLC_LP.search(name.strip().rstrip(".,"))
 
 
 def _emit_board_seats(w: StagingWriter, funds: dict[str, _Fund], links: dict[str, tuple[str, str]],
                       hubs: set[str], directors: dict[str, dict[tuple[str, str], str]],
                       names: dict[str, str], skip: set[str], common: set[str],
-                      stats: Counter) -> None:
-    """Investments read from board seats: a company's Form D names a director at the
-    same address as one of the people a venture fund's own Form D names, while that
-    person was at the fund's manager. Only when exactly one manager fits."""
-    staff: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
-    for c, f in funds.items():
-        link = links.get(c)
-        if f.ftype != "venture_capital" or not link:
-            continue
-        for k, z, d in f.staff:
-            if "p:" + k not in hubs:
-                staff[(k, z)].append((link[0], d))
-    boards: Counter = Counter(pz for ds in directors.values() for pz in ds)
-    seats: dict[tuple[str, str], str] = {}
-    for c, ds in directors.items():
-        if c in skip or not names.get(c) or _VEHICLE.search(names[c]):
-            continue
-        for pz, d in ds.items():
-            if pz not in staff or boards[pz] > MAX_BOARDS:
-                continue
-            y = int(d[:4])
-            fit = {fk for fk, fd in staff[pz] if y - 5 <= int(fd[:4]) <= y + 2}
-            if len(fit) != 1:
-                stats["board_seats_ambiguous"] += bool(fit)
-                continue
-            key = (fit.pop(), c)
-            if d < seats.get(key, "9999"):
-                seats[key] = d
-    # Directors often give the company's address, not their firm's. The same match
-    # by name alone, for names on few boards: checked against firms' own portfolio
-    # pages, these show up there as often as address matches do (2026-12-21), while
-    # names on more boards than NAME_MAX_BOARDS mostly belong to several people.
-    # person -> [(firm key, first year, last year)] a board seat can fall in: a
-    # fund filing that names the person counts from 2 years before it to 5 after
-    by_name: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
-    for (k, _z), fits in staff.items():
-        by_name[k].extend((fk, int(fd[:4]) - 2, int(fd[:4]) + 5) for fk, fd in fits)
-    staff_by_name = {k: {fk for fk, _lo, _hi in v} for k, v in by_name.items()}
-    # Owners and officers that venture advisers name on Form ADV: the partners of
-    # firms whose fund filings name only a general partner entity
-    vc_keys = {links[c][0] for c, f in funds.items() if f.ftype == "venture_capital" and c in links}
-    on_vc = {p for f in funds.values() if f.ftype == "venture_capital" for p in f.people}
-    on_buyout = {p for f in funds.values() if f.ftype == "private_equity" for p in f.people} - on_vc
+                      stats: Counter, issuer: _Issuers | None = None) -> None:
+    """Investments read from board seats: a company's Form D names a director who is
+    one of the people a venture fund's own Form D names (formd:board, at the same
+    postal code; formd:board_name, by name alone) or whom a venture adviser's Form
+    ADV names (formd:board_adv), in the years the person was at that firm. Only when
+    exactly one firm fits. A seat is dated at the company's Form D before the first
+    that names the director, if the person was at the firm then: the filing that
+    first names them often comes a round after the one that brought them on."""
+    issuer = issuer or _Issuers()
+    adv_people, adv_tenure = _load_adv_people()
     # the year of each manager's first venture fund: a partner's board seats from
     # before the firm existed came with them from somewhere else
     first_fund: dict[str, int] = {}
@@ -1607,8 +1738,96 @@ def _emit_board_seats(w: StagingWriter, funds: dict[str, _Fund], links: dict[str
         if f.ftype == "venture_capital" and c in links and y.isdigit():
             fk = links[c][0]
             first_fund[fk] = min(first_fund.get(fk, 9999), int(y))
+
+    def window(k: str, fk: str, lo: int, hi: int) -> tuple[int, int]:
+        """Years a seat can fall in: no later than the person's last appearance on
+        the firm's Form ADV, and for a firm whose first venture fund came in
+        NEW_FIRM_YEAR or later, not before it. Structured Form D data starts in 2009,
+        so an older firm's first fund there is often not its first."""
+        ff = first_fund.get(fk, 0)
+        if ff >= NEW_FIRM_YEAR:
+            lo = max(lo, ff)
+        t = adv_tenure.get((fk, k))
+        return lo, (min(hi, t[1]) if t else hi)
+
+    # person at a postal code -> [(firm key, first year, last year)]: a fund filing
+    # that names the person counts from 2 years before it to 5 after
+    staff: dict[tuple[str, str], list[tuple[str, int, int]]] = defaultdict(list)
+    staff_by_name: dict[str, set[str]] = defaultdict(set)
+    for c, f in funds.items():
+        link = links.get(c)
+        if f.ftype != "venture_capital" or not link:
+            continue
+        fk = link[0]
+        for k, z, d in f.staff:
+            if "p:" + k in hubs:
+                continue
+            staff_by_name[k].add(fk)
+            lo, hi = window(k, fk, int(d[:4]) - 2, int(d[:4]) + 5)
+            staff[(k, z)].append((fk, lo, hi))  # an empty window still marks an address match
+
+    by_issuer_name: dict[str, list[str]] = defaultdict(list)
+    for c, n in names.items():
+        nk = name_key(n or "")
+        if len(nk) >= 8:
+            by_issuer_name[nk].append(c)
+
+    def round_before(c: str, lo: int, d: str) -> str:
+        """The company's last Form D before `d` (on any of the few CIKs filed under
+        its exact name) from year `lo` on: the round that put the director on the
+        board, which a company often reports before its next filing names them."""
+        same = by_issuer_name.get(name_key(names[c] or ""), ())
+        prior = [fd for x in (same if c in same and len(same) <= 3 else (c,))
+                 for fd in issuer.filed.get(x, ()) if f"{lo:04d}" <= fd < d]
+        return max(prior, default=d)
+
+    def not_startup(c: str) -> str | None:
+        if _VEHICLE.search(names[c]):
+            return "vehicle"
+        if (issuer.industry.get(c) or "").strip().lower() in _NON_STARTUP:
+            return "industry"
+        return None
+
+    drop: dict[tuple[str, str], str] = {}  # (firm, company) -> the first rule that removed it
+    boards: Counter = Counter(pz for ds in directors.values() for pz in ds)
+    seats: dict[tuple[str, str], str] = {}
+    for c, ds in directors.items():
+        if c in skip or not names.get(c):
+            continue
+        for pz, d in ds.items():
+            if pz not in staff or boards[pz] > MAX_BOARDS:
+                continue
+            y = int(d[:4])
+            wins = [(fk, lo) for fk, lo, hi in staff[pz] if lo <= y <= hi]
+            fit = {fk for fk, _ in wins}
+            if len(fit) != 1:
+                stats["board_seats_ambiguous"] += bool(fit)
+                continue
+            fk = fit.pop()
+            key = (fk, c)
+            why = not_startup(c)
+            d2 = round_before(c, min(lo for f2, lo in wins if f2 == fk), d)
+            why = (why or ("established" if issuer.established(c, int(d2[:4])) else None)
+                   or ("own_name" if _own_name(names[c], issuer.firm_names.get(fk, ())) else None))
+            if why:
+                drop.setdefault(key, why)
+                continue
+            if d2 < seats.get(key, "9999"):
+                seats[key] = d2
+    # Directors often give the company's address, not their firm's. The same match
+    # by name alone, for names on few boards: names on more boards than
+    # NAME_MAX_BOARDS, or of executive officers at several companies, mostly belong
+    # to several people.
+    by_name: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
+    for (k, _z), wins in staff.items():
+        by_name[k].extend(x for x in wins if x[1] <= x[2])
+    # Owners and officers that venture advisers name on Form ADV: the partners of
+    # firms whose fund filings name only a general partner entity
+    vc_keys = {links[c][0] for c, f in funds.items() if f.ftype == "venture_capital" and c in links}
+    on_vc = {p for f in funds.values() if f.ftype == "venture_capital" for p in f.people}
+    on_buyout = {p for f in funds.values() if f.ftype == "private_equity" for p in f.people} - on_vc
     from_adv: set[tuple[str, str]] = set()
-    for crd, people in _load_adv_people().items():
+    for crd, people in adv_people.items():
         fk = f"crd:{crd}"
         if fk not in vc_keys:
             continue
@@ -1616,29 +1835,51 @@ def _emit_board_seats(w: StagingWriter, funds: dict[str, _Fund], links: dict[str
             # a partner named on buyout funds and no venture fund: its boards are buyouts
             if "p:" + k in hubs or "p:" + k in on_buyout:
                 continue
-            # the years Form ADV lists them at the firm, once it had a fund
-            by_name[k].append((fk, max(y0, first_fund.get(fk, y0)) - 1, y1 + 1))
-            from_adv.add((k, fk))
+            # the years Form ADV lists them at the firm, once it had a fund, a year
+            # either side: Schedule A dates the role, not the arrival, and advisers
+            # file once a year
+            lo = max(y0, first_fund.get(fk, y0)) - 1
+            if lo <= y1 + 1:
+                by_name[k].append((fk, lo, y1 + 1))
+                from_adv.add((k, fk))
     stats["adviser_people"] = len(from_adv)
     name_boards: Counter = Counter(k for ds in directors.values() for k in {k for k, _ in ds})
-    named: dict[tuple[str, str], str] = {}
+    named: dict[tuple[str, str], tuple[str, str]] = {}
     for c, ds in directors.items():
-        if c in skip or not names.get(c) or _VEHICLE.search(names[c]):
+        if c in skip or not names.get(c):
             continue
         for (k, z), d in ds.items():
             if ((k, z) in staff or k not in by_name or name_boards[k] > NAME_MAX_BOARDS
                     or k in common):
                 continue
             y = int(d[:4])
-            fit = {fk for fk, lo, hi in by_name[k] if lo <= y <= hi}
+            wins = [(fk, lo) for fk, lo, hi in by_name[k] if lo <= y <= hi]
+            fit = {fk for fk, _ in wins}
             if len(fit) != 1:
                 continue
             fk = fit.pop()
             key = (fk, c)
-            if key not in seats and d < named.get(key, ("9999",))[0]:
+            if key in seats:
+                continue
+            # a name match is weaker evidence: the company must look like a startup's
+            # corporation, and the director must not be the one who runs it
+            why = (not_startup(c)
+                   or ("officer" if hash((k, c)) in issuer.officer_at else None)
+                   or (None if issuer.corporation(c, names[c]) else "llc_or_lp")
+                   or ("old_cik" if int(c) < OLD_CIK else None))
+            d2 = round_before(c, min(lo for f2, lo in wins if f2 == fk), d)
+            why = (why or ("established" if issuer.established(c, int(d2[:4])) else None)
+                   or ("own_name" if _own_name(names[c], issuer.firm_names.get(fk, ())) else None))
+            if why:
+                drop.setdefault(key, why)
+                continue
+            if d2 < named.get(key, ("9999",))[0]:
                 # named on the firm's fund filings, or only on its adviser's Form ADV
                 adv_only = (k, fk) in from_adv and fk not in staff_by_name.get(k, ())
-                named[key] = (d, "formd:board_adv" if adv_only else "formd:board_name")
+                named[key] = (d2, "formd:board_adv" if adv_only else "formd:board_name")
+    for key, why in drop.items():
+        if key not in seats and key not in named:
+            stats[f"board_seats_dropped_{why}"] += 1
     for (fk, c), (d, rkey) in named.items():
         w.write({"kind": "investment", "firm_key": fk, "company_key": c, "date": d,
                  "round_type": None, "round_key": rkey})

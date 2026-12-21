@@ -111,8 +111,124 @@ _SHUTDOWN = re.compile(
     r"we('ve| have) (made the (difficult|hard) decision|decided) to (close|shut|wind)|"
     r"(is|are) (being )?discontinued|(has|have) been discontinued)\b", re.I)
 _ACQUIRED = re.compile(
-    r"\b((has|have) been acquired by|(was|were) acquired by|we('ve| have) been acquired|"
-    r"(is|are) now (a )?part of|(is|are|has|have) join(ing|ed) forces with|now a part of)\b", re.I)
+    r"(?i:\b((has|have) been acquired by|(was|were) acquired by|we('ve| have) been acquired|"
+    r"(is|are) now (a )?part of|(is|are|has|have) join(ing|ed) forces with|now a part of)\b)"
+    r"|(?i:\b(is|are|has|have) (now )?(joining|joined)) (?=[A-Z][\w&.-]+)")
+# a redirect or frame to these is no company's new home: a domain reseller or
+# registrar, a social profile, a form or file host
+_RESELLERS = set("""
+expireddomains.com expireddomains.net dropcatch.com buydom.es namebrokers.com nicsell.com reg.ru nic.ru
+namejet.com snapnames.com park.io catched.com domcop.com brandpa.com flippa.com domainsbot.com
+""".split())
+_SOCIAL = {"linkedin.com", "youtube.com", "facebook.com", "instagram.com", "twitter.com", "x.com",
+           "tiktok.com", "t.me", "pinterest.com"}
+_FRAMES = {"jotform.com", "amazonaws.com", "cloudfront.net", "typeform.com", "googleusercontent.com"}
+# a domain taken over for spam (sports streams, casinos, essays)
+_SQUAT = re.compile(r"(xoilac|casino|slot|gacor|togel|judi|sbobet|bandar|poker|betting|\bbet|essay|"
+                    r"viagra|replica|escort|porn|payday|loan)", re.I)
+_LEAD_INS = {"today", "now", "sadly", "unfortunately", "so", "and", "but", "hi", "hello", "everyone",
+             "friends", "customers", "update", "important", "announcement", "news", "notice"}
+
+
+def _base(host: str | None) -> str:
+    """'www.linkedin.com' -> 'linkedin.com', 'shop.acme.co.uk' -> 'acme.co.uk': the
+    registrable domain, also for the generic hosts normalize.domain won't name."""
+    from .portfolios import _SLD2, registrable
+    h = (host or "").lower().strip(".").split(":")[0]
+    reg = registrable(h)
+    if reg:
+        return reg
+    labels = [x for x in h.split(".") if x]
+    if len(labels) < 2:
+        return h
+    n = 3 if ".".join(labels[-2:]) in _SLD2 and len(labels) >= 3 else 2
+    return ".".join(labels[-n:])
+
+
+def _keys(domain: str, name: str | None) -> set[str]:
+    """Compact spellings of the company: its name and its domain's first label
+    (also without a 'get'/'try' prefix: getmetronome.com is Metronome)."""
+    from ..normalize import name_key
+    label = domain.split(".")[0].lower()
+    out = {re.sub(r"[^a-z0-9]", "", label),
+           re.sub(r"[^a-z0-9]", "", re.sub(r"^(get|try|use|join|go|hello|the|my)(?=..)", "", label))}
+    if name:
+        out |= {re.sub(r"[^a-z0-9]", "", name_key(name)), re.sub(r"[^a-z0-9]", "", name.lower())}
+    return {k for k in out if len(k) >= 3}
+
+
+_STOP = {"the", "our", "and", "for", "now", "new", "inc", "ltd", "llc", "you", "all", "its", "this", "that"}
+
+
+def _names_company(clause: str, keys: set[str]) -> bool:
+    """The clause names the company: a spelling of it, or a word that begins one
+    ('Klaus has shut down' on klausai.com, 'SPR is now part of' on sprtherapeutics.com)."""
+    compact = re.sub(r"[^a-z0-9]", "", clause)
+    if any(k in compact for k in keys):
+        return True
+    words = [w for w in re.findall(r"[a-z0-9]+", clause) if len(w) >= 3 and w not in _STOP]
+    return any(k.startswith(w) or w.startswith(k) for w in words[-3:] for k in keys)
+
+
+def _related(domain: str, name: str | None, target: str) -> bool:
+    """A redirect target that carries the company's name: a rename or a new home
+    ('acme.com' -> 'acmehq.com'), not a stranger's site."""
+    label = re.sub(r"[^a-z0-9]", "", target.split(".")[0].lower())
+    words = {w for w in re.findall(r"[a-z0-9]+", (name or "").lower()) if len(w) >= 4}
+    return bool(label) and any(k in label or label in k for k in _keys(domain, name) | words if len(k) >= 4)
+
+
+def _clause(text: str, end: int) -> str:
+    """The words before `end` back to the start of their sentence or heading."""
+    before = text[max(0, end - 90):end]
+    before = re.sub(r"\b(inc|ltd|co|corp|llc|plc|gmbh|s\.a)\.", r"\1", before, flags=re.I)
+    return re.split(r"[.!?](?=\s|$)|[;:|•\n]|\s[-–—]\s|\s{2,}", before)[-1].strip()
+
+
+def _subject_ok(text: str, m: re.Match, domain: str, name: str | None) -> bool:
+    """Is the company the subject of the notice the pattern matched? 'Acme has been
+    acquired by', 'We are shutting down', "We've been acquired!": yes. 'Attack
+    patterns we shut down', 'Our product lines are discontinued', 'X is now part of
+    Acme' on Acme's own site: no."""
+    clause = _clause(text, m.start()).lower()
+    phrase = m.group(0).lower()
+    if _names_company(clause, _keys(domain, name)):
+        return True
+    last = clause.rstrip(",").split()[-1:] if clause else []
+    opener = (not clause or clause.endswith(",") or bool(last and last[0] in _LEAD_INS)
+              or (bool(last) and last[0] == "that"
+                  and bool(re.search(r"announce|share|inform|report|excited|thrilled|sad|regret|proud", clause))))
+    if phrase.startswith("we"):
+        # 'we are shutting down', "we've been acquired" announce; a bare 'we shut down'
+        # after a noun is what the company does to something else
+        return bool(re.match(r"we('re|'ve| are| have| had)\b", phrase)) or opener
+    if re.match(r"(company|business) ", phrase):
+        return opener or bool(last and last[0] in ("the", "this", "our"))
+    return bool(re.search(r"\b(we|the company|our company|this company|the business|our business|"
+                          r"our team|the team)\s*$", clause)
+                or re.match(r"(the|our|this) company\b", clause)
+                # "we've run out of cash and are shutting down": the verb agrees with 'we'
+                or (re.match(r"(are|have) ", phrase) and re.search(r"\bwe\b", clause)))
+
+
+def _notice(text: str, domain: str, name: str | None) -> tuple[str, re.Match] | None:
+    """('acquired' | 'shutdown', match) for a notice the company is the subject of.
+    An acquisition is looked for first: 'Acme is joining Bigco ... the app shuts down'."""
+    text = text.replace("\u2019", "'")
+    for kind, rx in (("acquired", _ACQUIRED), ("shutdown", _SHUTDOWN)):
+        for m in rx.finditer(text):
+            if _subject_ok(text, m, domain, name):
+                return kind, m
+    # 'Instacart is winding down the Caper Cart business': the company belongs to someone else
+    for m in re.finditer(r"\b(is|are) (winding|shutting) down (the |its |our )?", text, re.I):
+        subject = _clause(text, m.start())
+        owner = subject.split()[-1:] if subject else []
+        if not owner or not owner[0][:1].isupper() or re.search(r"\b(we|our|us)\b", subject, re.I):
+            continue
+        after = text[m.end():m.end() + 40].lower()
+        if _names_company(" ".join(after.split()[:3]), _keys(domain, name)):
+            return "owned", m
+    return None
 
 
 _robots_cache: dict[str, bool] = {}
@@ -124,8 +240,10 @@ def _robots_ok(domain: str) -> bool:
     import urllib.robotparser
     from ._portfolio import _AGENT_TOKENS
     status, _, body = _get(f"https://{domain}/robots.txt", timeout=6)
+    if status == 429 or status >= 500:
+        return False  # busy or broken: read nothing this time, as the crawler's helper does
     if status != 200 or "<html" in body[:500].lower():
-        return True
+        return True  # no robots.txt, or nothing answered (then the visit fails on its own)
     rp = urllib.robotparser.RobotFileParser()
     rp.parse(body.splitlines())
     return all(rp.can_fetch(ua, f"https://{domain}/") for ua in (user_agent(), *_AGENT_TOKENS))
@@ -224,21 +342,26 @@ def check(domain: str, name: str | None = None) -> dict:
     # a page that is only a frame around another site: judge the framed site
     fr = re.search(r"<frame[^>]+src=[\"']?(https?://[^\"'\s>]+)|<iframe[^>]+src=[\"']?(https?://[^\"'\s>]+)[^>]*(100%|100vh)", body[:5000], re.I)
     if fr and len(re.sub(r"<[^>]+>", "", body).strip()) < 200:
-        framed = _registrable(urllib.parse.urlsplit(fr.group(1) or fr.group(2)).hostname)
-        if framed in _REGISTRARS or framed in _PARK_HOSTS:
+        framed = _base(urllib.parse.urlsplit(fr.group(1) or fr.group(2)).hostname)
+        if framed in _REGISTRARS or framed in _PARK_HOSTS or framed in _RESELLERS:
             return {**r, "v": "dead", "why": "parked", "ev": f"the domain only frames {framed}"}
-        if framed and framed != domain:
+        if framed in _FRAMES or framed in _SOCIAL or framed in _HOSTING_HOSTS:
+            return {**r, "v": "dead", "why": "placeholder", "ev": f"the domain only frames {framed}"}
+        if framed and framed != _base(domain):
             return {**r, "v": "moved", "to": framed, "ev": f"the page frames {framed}"}
-    host = _registrable(urllib.parse.urlsplit(final).hostname)
+    host = _base(urllib.parse.urlsplit(final).hostname)
+    home_base = _base(domain)
     title, text = _text(body)
     head = f"{title} {text[:2500]}"
     r["final"] = final[:200]
-    if host in _PARK_HOSTS or any(host.endswith("." + p) for p in _PARK_HOSTS):
+    if host in _PARK_HOSTS or host in _RESELLERS or any(host.endswith("." + p) for p in _PARK_HOSTS):
         return {**r, "v": "dead", "why": "parked", "ev": f"redirects to {host}, a domain marketplace"}
+    if host != home_base and _SQUAT.search(host.split(".")[0]):
+        return {**r, "v": "dead", "why": "squatted", "ev": f"redirects to {host}, an unrelated spam site"}
     pm = _PARKED.search(head) or _PARKED_WEAK.search(title) or (len(text) < 1500 and _PARKED_WEAK.search(head))
     if pm:
         return {**r, "v": "dead", "why": "parked", "ev": _quote(head, pm)}
-    if host != domain and (host in _HOSTING_HOSTS or host in _REGISTRARS):
+    if host != home_base and (host in _HOSTING_HOSTS or host in _REGISTRARS or host in _SOCIAL or host in _FRAMES):
         return {**r, "v": "dead", "why": "placeholder", "ev": f"redirects to {host}"}
     if _CF_GONE.search(title):
         return {**r, "v": "dead", "why": "placeholder", "ev": f"Cloudflare reports the site's server is gone: {title}"}
@@ -247,14 +370,15 @@ def check(domain: str, name: str | None = None) -> dict:
     ph = _PLACEHOLDER.search(body[:30000]) if len(text) < 1500 else None
     if ph:
         return {**r, "v": "dead", "why": "placeholder", "ev": _quote(head, _PLACEHOLDER.search(head)) if _PLACEHOLDER.search(head) else ph.group(0)}
-    sd = _SHUTDOWN.search(head)
-    if sd:
-        return {**r, "v": "dead", "why": "shutdown", "ev": _quote(head, sd)}
-    ac = _ACQUIRED.search(head)
-    if ac:
-        return {**r, "v": "acquired", "why": "notice", "ev": _quote(head, ac), "to": host if host != domain else None}
-    if host and host != domain:
-        return {**r, "v": "moved", "to": host, "ev": f"redirects to {host}"}
+    nt = _notice(head, domain, name)
+    if nt and nt[0] == "shutdown":
+        return {**r, "v": "dead", "why": "shutdown", "ev": _quote(head, nt[1])}
+    if nt:
+        return {**r, "v": "acquired", "why": "notice", "ev": _quote(head, nt[1]), "to": host if host != home_base else None}
+    if host and host != home_base:
+        # a new home names the company; a stranger's site doesn't
+        named = _mentions(body, title, text, domain, name) if name else None
+        return {**r, "v": "moved", "to": host, "ev": f"redirects to {host}", "named": named, "title": title[:120]}
     if status >= 500:
         return {**r, "v": "unreachable", "why": f"http {status}", "ev": f"the server answers with error {status}"}
     if status in (404, 410) and len(text) < 400:
@@ -397,10 +521,59 @@ def _safe_check(d: str, name: str | None = None) -> dict:
         return {"checked": time.strftime("%Y-%m-%d"), "v": "unknown", "why": repr(e)[:120]}
 
 
+def judge(d: str, r: dict, name: str | None) -> dict:
+    """The verdict on stored evidence, under today's rules: a check keeps the
+    final URL, the redirect target and a quote of any notice, so rules made since
+    (whose subject a notice has, where a redirect leads) apply without visiting
+    the site again. A redirect checked before targets were tested for the
+    company's name is judged by the target's domain alone."""
+    v, why = r.get("v"), r.get("why")
+    if v == "moved":
+        framed = (r.get("ev") or "").startswith("the page frames")
+        final = urllib.parse.urlsplit(r.get("final") or "").hostname
+        to = _base(r.get("to") if framed or not final else final)
+        if to == _base(d):
+            return {**r, "v": "alive"}
+        if to in _PARK_HOSTS or to in _REGISTRARS or to in _RESELLERS:
+            return {**r, "v": "dead", "why": "parked", "ev": f"redirects to {to}, a domain marketplace or registrar"}
+        if to in _SOCIAL or to in _HOSTING_HOSTS or to in _FRAMES:
+            return {**r, "v": "dead", "why": "placeholder", "ev": f"redirects to {to}"}
+        if _SQUAT.search(to.split(".")[0]):
+            return {**r, "v": "dead", "why": "squatted", "ev": f"redirects to {to}, an unrelated spam site"}
+        named = r.get("named")
+        if named is True or (named is None and _related(d, name, to)):
+            return {**r, "to": to}
+        return {**r, "v": "unrelated", "to": to}  # a stranger's site: no verdict either way
+    if (v == "dead" and why == "shutdown") or v == "acquired":
+        nt = _notice(r.get("ev") or "", d, name)
+        if nt and nt[0] == "shutdown":
+            return {**r, "v": "dead", "why": "shutdown"}
+        if nt:
+            return {**r, "v": "acquired", "why": "notice"}
+        # the notice was about someone else: the site itself answered
+        final = _base(urllib.parse.urlsplit(r.get("final") or "").hostname)
+        if final and final != _base(d):
+            return judge(d, {**r, "v": "moved", "to": final, "why": None}, name)
+        return {**r, "v": "alive", "why": None}
+    return r
+
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+_PHONE = re.compile(r"(?<![\w])\+?\d[\d ().-]{7,}\d(?![\w])")
+
+
+def scrub(text: str) -> str:
+    """A quote from a site, without the email addresses and phone numbers in it:
+    the graph is shared, and they say nothing about the company's fate."""
+    return _PHONE.sub("[phone]", _EMAIL.sub("[email]", text or ""))
+
+
 def parse() -> dict[str, int]:
     results = json.loads(_RESULTS.read_text()) if _RESULTS.exists() else {}
+    names = _domains() if results else {}
     with StagingWriter(SOURCE) as w:
         for d, r in sorted(results.items()):
+            r = judge(d, r, names.get(d))
             v = r.get("v")
             if v not in ("dead", "acquired", "moved", "alive", "repurposed"):
                 continue
@@ -412,11 +585,11 @@ def parse() -> dict[str, int]:
                 w.write({"kind": "outcome", "company_key": d,
                          "status": "closed" if own_words else "presumed_closed",
                          "basis": "reported" if own_words else "inferred",
-                         "as_of": r["checked"], "detail": f"website check: {r.get('why')}: {r.get('ev', '')}"[:400],
+                         "as_of": r["checked"], "detail": f"website check: {r.get('why')}: {scrub(r.get('ev', ''))}"[:400],
                          "url": f"https://{d}/"})
             elif v == "acquired":
                 w.write({"kind": "outcome", "company_key": d, "status": "acquired", "basis": "reported",
-                         "as_of": r["checked"], "detail": f"website check: {r.get('ev', '')}"[:400],
+                         "as_of": r["checked"], "detail": f"website check: {scrub(r.get('ev', ''))}"[:400],
                          "url": f"https://{d}/"})
             else:
                 w.write({"kind": "outcome", "company_key": d, "status": "operating", "basis": "inferred",
