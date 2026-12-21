@@ -6,6 +6,9 @@ part of every filing as quarterly ZIPs of tab-separated tables
 (FORMDSUBMISSION, ISSUERS, OFFERING, RELATEDPERSONS, ...), 2008Q1 to the
 latest quarter, at https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets.
 
+Filings made since the latest data set are read from EDGAR's daily form
+indexes (fetch_live) into live_d.zip, with the same tables and columns.
+
 Two uses:
 
 * Funds. Offerings whose industry group is "Pooled Investment Fund" and whose
@@ -60,6 +63,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 from typing import Any, Iterator
@@ -86,11 +90,22 @@ def _latest_cached_quarter_end() -> str:
     return f"{y}-{('03-31', '06-30', '09-30', '12-31')[q - 1]}"
 
 
+def _as_of() -> str:
+    """The last day read: from the daily indexes if any, else the latest data set's quarter end."""
+    try:
+        days = json.loads((_RAW / "live" / "days.json").read_text())
+    except (OSError, ValueError):
+        days = []
+    quarter = _latest_cached_quarter_end()
+    last = max(days, default="")
+    return f"{last[:4]}-{last[4:6]}-{last[6:]}" if last and f"{last[:4]}-{last[4:6]}-{last[6:]}" > quarter else quarter
+
+
 META = {
     "name": "SEC Form D data sets (exempt offering notices, 2008-present)",
     "url": INDEX_URL,
     "license": "Public domain (U.S. government work, SEC EDGAR)",
-    "as_of": _latest_cached_quarter_end(),
+    "as_of": _as_of(),
 }
 
 
@@ -732,6 +747,182 @@ def fetch(refresh: bool = False) -> None:
         got += 0 if cached else 1
         manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True))
     print(f"  {len(manifest)} quarterly data sets cached ({got} downloaded) in {_RAW}")
+    fetch_live()
+
+
+# ---------------------------------------------------------------------------
+# Filings since the last quarterly data set
+# ---------------------------------------------------------------------------
+# The data sets come out a few weeks after each quarter ends. Filings since then
+# are read one by one from EDGAR's daily form indexes and written as live_d.zip,
+# with the same tables and columns, so parse() reads them like another quarter.
+
+LIVE_DIR = _RAW / "live"
+LIVE_ZIP = _RAW / "live_d.zip"
+LIVE_WORKERS = 4
+DAILY_DIR = "https://www.sec.gov/Archives/edgar/daily-index"
+_LIVE_TABLES = {
+    "FORMDSUBMISSION": ("ACCESSIONNUMBER", "FILE_NUM", "FILING_DATE", "TESTORLIVE"),
+    "OFFERING": ("ACCESSIONNUMBER", "INDUSTRYGROUPTYPE", "INVESTMENTFUNDTYPE",
+                 "ISPOOLEDINVESTMENTFUNDTYPE", "SALE_DATE", "YETTOOCCUR",
+                 "TOTALOFFERINGAMOUNT", "TOTALAMOUNTSOLD"),
+    "ISSUERS": ("ACCESSIONNUMBER", "IS_PRIMARYISSUER_FLAG", "CIK", "ENTITYNAME", "CITY",
+                "STATEORCOUNTRY", "STATEORCOUNTRYDESCRIPTION", "YEAROFINC_VALUE_ENTERED"),
+    "RELATEDPERSONS": ("ACCESSIONNUMBER", "FIRSTNAME", "MIDDLENAME", "LASTNAME", "CITY",
+                       "STATEORCOUNTRY", "STATEORCOUNTRYDESCRIPTION", "ZIPCODE",
+                       "RELATIONSHIP_1", "RELATIONSHIP_2", "RELATIONSHIP_3"),
+}
+
+
+def submission_rows(acc: str, txt: str) -> dict[str, list[list[str]]] | None:
+    """The data-set rows of one Form D, from its EDGAR submission text (SEC header
+    plus the primary_doc XML). None when it holds no Form D XML."""
+    import xml.etree.ElementTree as ET
+    m = re.search(r"<edgarSubmission\b.*?</edgarSubmission>", txt, re.S)
+    if not m:
+        return None
+    try:
+        root = ET.fromstring(re.sub(r"\sxmlns(:\w+)?=\"[^\"]*\"", "", m.group(0)))
+    except ET.ParseError:
+        return None
+    fnum = re.search(r"FILE NUMBER:\s*(\S+)", txt)
+    filed = re.search(r"FILED AS OF DATE:\s*(\d{8})", txt)
+
+    def t(node, path: str) -> str:
+        el = node.find(path) if node is not None else None
+        return re.sub(r"\s+", " ", el.text).strip() if el is not None and el.text else ""
+
+    off = root.find("offeringData")
+    out: dict[str, list[list[str]]] = {
+        "FORMDSUBMISSION": [[acc, fnum.group(1) if fnum else "",
+                             f"{filed.group(1)[:4]}-{filed.group(1)[4:6]}-{filed.group(1)[6:]}" if filed else "",
+                             t(root, "testOrLive")]],
+        "OFFERING": [[acc, t(off, "industryGroup/industryGroupType"),
+                      t(off, "industryGroup/investmentFundInfo/investmentFundType"),
+                      t(off, "typesOfSecuritiesOffered/isPooledInvestmentFundType"),
+                      t(off, "typeOfFiling/dateOfFirstSale/value"),
+                      t(off, "typeOfFiling/dateOfFirstSale/yetToOccur"),
+                      t(off, "offeringSalesAmounts/totalOfferingAmount"),
+                      t(off, "offeringSalesAmounts/totalAmountSold")]],
+        "ISSUERS": [], "RELATEDPERSONS": []}
+    issuers = [("YES", root.find("primaryIssuer"))] + [("NO", i) for i in root.findall("issuerList/issuer")]
+    for flag, i in issuers:
+        if i is not None:
+            out["ISSUERS"].append([acc, flag, t(i, "cik"), t(i, "entityName"), t(i, "issuerAddress/city"),
+                                   t(i, "issuerAddress/stateOrCountry"),
+                                   t(i, "issuerAddress/stateOrCountryDescription"), t(i, "yearOfInc/value")])
+    for p in root.findall("relatedPersonsList/relatedPersonInfo"):
+        rel = [r.text.strip() for r in p.findall("relatedPersonRelationshipList/relationship") if r.text]
+        out["RELATEDPERSONS"].append([acc, t(p, "relatedPersonName/firstName"),
+                                      t(p, "relatedPersonName/middleName"), t(p, "relatedPersonName/lastName"),
+                                      t(p, "relatedPersonAddress/city"), t(p, "relatedPersonAddress/stateOrCountry"),
+                                      t(p, "relatedPersonAddress/stateOrCountryDescription"),
+                                      t(p, "relatedPersonAddress/zipCode"), *(rel + ["", "", ""])[:3]])
+    return out
+
+
+def fetch_live() -> None:
+    """Read every Form D filed since the end of the latest quarterly data set, up to
+    yesterday, and rewrite live_d.zip. Filings already read are kept on disk."""
+    LIVE_DIR.mkdir(parents=True, exist_ok=True)
+    since = date.fromisoformat(_latest_cached_quarter_end()).strftime("%Y%m%d")
+    today = date.today().strftime("%Y%m%d")
+    done_path = LIVE_DIR / "days.json"
+    done = set(json.loads(done_path.read_text())) if done_path.exists() else set()
+    done = {d for d in done if d > since}  # older days are in a data set now
+    got = 0
+    for y, q in _quarters_since(since):
+        # the days EDGAR has an index for (no weekends or holidays), from the quarter's listing
+        listing = json.loads(sec_get(f"{DAILY_DIR}/{y}/QTR{q}/index.json"))
+        days = sorted(m.group(1) for i in listing["directory"]["item"]
+                      if (m := re.fullmatch(r"form\.(\d{8})\.idx", i["name"])))
+        for ymd in days:
+            if ymd <= since or ymd >= today or ymd in done:
+                continue
+            try:
+                idx = sec_get(f"{DAILY_DIR}/{y}/QTR{q}/form.{ymd}.idx").decode("latin-1")
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+                if isinstance(e, urllib.error.HTTPError) and e.code < 500:
+                    raise
+                print(f"  {ymd}: EDGAR did not serve the day's index ({e}); left for the next run", flush=True)
+                continue
+            todo = []
+            for line in idx.splitlines():
+                parts = line.split()
+                if parts and parts[0] in ("D", "D/A") and parts[-1].endswith(".txt"):
+                    acc = parts[-1].rsplit("/", 1)[-1][:-4]
+                    if not (LIVE_DIR / f"{acc}.json").exists():
+                        todo.append((acc, parts[-1]))
+            # a few at once: they share the one SEC request budget (_throttle)
+            with ThreadPoolExecutor(LIVE_WORKERS) as pool:
+                ok = list(pool.map(lambda t: _read_filing(*t), todo))
+            got += sum(ok)
+            if all(ok):  # a day with a filing EDGAR failed to serve is read again next time
+                done.add(ymd)
+                done_path.write_text(json.dumps(sorted(done)))
+            else:
+                print(f"  {ymd}: {ok.count(False)} filings not served, left for the next run", flush=True)
+    _write_live_zip(f"{since[:4]}-{since[4:6]}-{since[6:]}")
+    print(f"  live filings since {since}: {got} read now, through {max(done, default='none')}")
+
+
+def _quarters_since(ymd: str) -> list[tuple[int, int]]:
+    y, q = int(ymd[:4]), (int(ymd[4:6]) - 1) // 3 + 1
+    t = date.today()
+    out = []
+    while (y, q) <= (t.year, (t.month - 1) // 3 + 1):
+        out.append((y, q))
+        y, q = (y, q + 1) if q < 4 else (y + 1, 1)
+    return out
+
+
+def _read_filing(acc: str, path: str) -> bool:
+    """Read one filing into LIVE_DIR; False when EDGAR fails to serve it this time."""
+    url = "https://www.sec.gov/Archives/" + path
+    try:
+        txt = sec_get(url).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            return False
+        if e.code != 404:
+            raise
+        txt = ""  # listed in the index but not on EDGAR (withdrawn): nothing to read
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+        return False
+    except SecAccessDenied:
+        # EDGAR answers 403 for some missing files too: only a refusal if a known file is refused
+        sec_get(f"{DAILY_DIR}/index.json")
+        txt = ""
+    dest = LIVE_DIR / f"{acc}.json"
+    tmp = dest.with_name(dest.name + ".part")
+    tmp.write_text(json.dumps(submission_rows(acc, txt)))
+    tmp.replace(dest)
+    return True
+
+
+def _write_live_zip(after: str) -> None:
+    """live_d.zip from the cached filings dated after `after`; older ones, now in a
+    quarterly data set, are deleted."""
+    tables: dict[str, list[str]] = {t: ["\t".join(cols)] for t, cols in _LIVE_TABLES.items()}
+    n = 0
+    for p in sorted(LIVE_DIR.glob("*.json")):
+        if p.name == "days.json":
+            continue
+        rows = json.loads(p.read_text())
+        if not rows:
+            continue
+        if (rows["FORMDSUBMISSION"][0][2] or "9999") <= after:
+            p.unlink()
+            continue
+        n += 1
+        for t, rs in rows.items():
+            tables[t].extend("\t".join(c.replace("\t", " ") for c in r) for r in rs)
+    tmp = LIVE_ZIP.with_name(LIVE_ZIP.name + ".part")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+        for t, lines in tables.items():
+            zf.writestr(f"live_d/{t}.tsv", "\n".join(lines) + "\n")
+    tmp.replace(LIVE_ZIP)
+    print(f"  {LIVE_ZIP.name}: {n} filings after {after}")
 
 
 # ---------------------------------------------------------------------------
@@ -939,6 +1130,8 @@ def _load_adv_links() -> dict[int, tuple[str, ...]]:
 
 
 def _quarter_of(p: Path) -> tuple[int, int]:
+    if p.name == LIVE_ZIP.name:
+        return (9999, 9)  # filings since the latest quarterly data set, read last
     m = re.match(r"^(\d{4})q([1-4])_d\.zip$", p.name)
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
 
@@ -1228,8 +1421,12 @@ def _postal(z: str) -> str:
 
 # Issuers that are investment vehicles themselves, not companies
 _VEHICLE = re.compile(r"\b(syndicate|spv|co-?invest\w*|funds?\d*|angels?|investors|series\s+\w+|"
-                      r"ventures|capital|partners)\b|\ba series of\b|techstars|y combinator", re.I)
+                      r"ventures|capital|partners)\b|\ba series of\b|techstars|y combinator|"
+                      r"\s-\s(19|20)\d\d\s-\s\d+$|"
+                      # a buyout's holding companies: no startup behind the name
+                      r"\b(topco|holdco|bidco|midco)\b|\bparent(,?\s+(inc|llc|corp|co)\.?)?$|\bdeal\s*\d+\b", re.I)
 MAX_BOARDS = 60  # a "director" of more companies than this is a platform's officer
+NAME_MAX_BOARDS = 40  # a name on more boards than this is usually several people
 
 
 def _emit_board_seats(w: StagingWriter, funds: dict[str, _Fund], links: dict[str, tuple[str, str]],
@@ -1262,6 +1459,32 @@ def _emit_board_seats(w: StagingWriter, funds: dict[str, _Fund], links: dict[str
             key = (fit.pop(), c)
             if d < seats.get(key, "9999"):
                 seats[key] = d
+    # Directors often give the company's address, not their firm's. The same match
+    # by name alone, for names on few boards: checked against firms' own portfolio
+    # pages, these show up there as often as address matches do (2026-12-21), while
+    # names on more boards than NAME_MAX_BOARDS mostly belong to several people.
+    by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for (k, _z), fits in staff.items():
+        by_name[k].extend(fits)
+    name_boards: Counter = Counter(k for ds in directors.values() for k in {k for k, _ in ds})
+    named: dict[tuple[str, str], str] = {}
+    for c, ds in directors.items():
+        if c in skip or not names.get(c) or _VEHICLE.search(names[c]):
+            continue
+        for (k, z), d in ds.items():
+            if (k, z) in staff or k not in by_name or name_boards[k] > NAME_MAX_BOARDS:
+                continue
+            y = int(d[:4])
+            fit = {fk for fk, fd in by_name[k] if y - 5 <= int(fd[:4]) <= y + 2}
+            if len(fit) != 1:
+                continue
+            key = (fit.pop(), c)
+            if key not in seats and d < named.get(key, "9999"):
+                named[key] = d
+    for (fk, c), d in named.items():
+        w.write({"kind": "investment", "firm_key": fk, "company_key": c, "date": d,
+                 "round_type": None, "round_key": "formd:board_name"})
+    stats["board_seats_by_name"] = len(named)
     for (fk, c), d in seats.items():
         w.write({"kind": "investment", "firm_key": fk, "company_key": c, "date": d,
                  "round_type": None, "round_key": "formd:board"})

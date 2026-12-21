@@ -73,7 +73,7 @@ PLAN: dict[str, tuple[int, bool] | None] = {
     "crunchbase2013": None, "crunchbase2015": None, "india_trakin": None, "curated": None,
     "ritter_ipo": None, "cbinsights_unicorns": None, "fliar": None, "sbir": None,
     "sec_adv": (30, False),     # new monthly roster files and ADV zips
-    "sec_form_d": (30, False),  # new quarterly data sets
+    "sec_form_d": (1, False),   # new quarterly data sets, and every filing since from the daily indexes
     "wikidata": (30, True),
     "techeu": (30, True),
     "yc": (7, True),
@@ -81,7 +81,7 @@ PLAN: dict[str, tuple[int, bool] | None] = {
 FIRM_PLAN = (7, True)          # the single-firm portfolio connectors
 DERIVED = {"portfolios", "dns_liveness", "websites", "sec_acquisitions"}
 BACKUP_PATHS = {"portfolios": "sites"}  # back up only this part of a source's raw folder
-NO_BACKUP = {"websites", "dns_liveness", "sec_acquisitions"}  # incremental: nothing is deleted
+NO_BACKUP = {"websites", "dns_liveness", "sec_acquisitions", "sec_form_d"}  # incremental: nothing is deleted
 PORTFOLIO_DAYS = 7
 ACQUISITIONS_DAYS = 7
 WEB_MAX_AGE = 30

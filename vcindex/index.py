@@ -34,7 +34,8 @@ from vcgraph.normalize import stage_of
 from . import stats
 
 MODES = ("reported", "broad")
-CELL_PSEUDO = 20.0       # pseudo-holdings pulling sparse cells toward the stage rate
+RECENT_FROM = 2016       # the default view ranks deals from this year on
+CELL_PSEUDO = 20.0      # pseudo-holdings pulling sparse cells toward the stage rate
 COUNTRY_PSEUDO = 30.0    # pseudo-expected events pulling country multipliers toward 1
 COUNTRY_MIN = 300        # holdings a country needs for its own multiplier
 MIN_FIT_PORTFOLIO = 10   # firms used to fit the prior
@@ -154,7 +155,7 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
             "SELECT firm_id, company_id, source, date, round_type, round_code, round_key FROM investment"):
         st = stage_of(rtype, rcode)
         # a public record of the round beats an archived listing beats today's listing
-        archived = rkey in ("listed:archived", "listed:then")
+        archived = rkey in ("listed:archived", "listed:then", "listed:new")
         prov = 2 if src in pages and (not archived or fid in no_listings) else 1 if src in pages else 0
         if src in pages:
             (page_then if rkey == "listed:then" else page_now).add((fid, cid))
@@ -236,28 +237,34 @@ def compute(db: sqlite3.Connection) -> dict:
     mults = {m: country_multipliers(everyone, lambda h, m=m: _died(h, m), rates[m], m) for m in MODES}
     exit_mult = country_multipliers(everyone, _exited, exit_rates, "reported")
 
-    per_firm: dict[str, dict] = {}
-    for fid, hs in holdings.items():
-        m: dict = {"n": len(hs), "n_dated": sum(h.year is not None for h in hs)}
-        for mode in MODES:
-            o = sum(_died(h, mode) for h in hs)
-            e = sum(_expected(h, rates[mode], mults[mode], mode) for h in hs)
-            m[mode] = {"o": o, "e": e}
-        ox = sum(_exited(h) for h in hs)
-        ex = sum(_expected(h, exit_rates, exit_mult, "reported") for h in hs)
-        m["exits"] = {"o": ox, "e": ex}
-        per_firm[fid] = m
-
-    fit_pool = [fid for fid, m in per_firm.items()
+    def firm_metrics(by_firm: dict[str, list[Holding]]) -> tuple[dict[str, dict], dict, int]:
+        per_firm: dict[str, dict] = {}
+        for fid, hs in by_firm.items():
+            m: dict = {"n": len(hs), "n_dated": sum(h.year is not None for h in hs)}
+            for mode in MODES:
+                o = sum(_died(h, mode) for h in hs)
+                e = sum(_expected(h, rates[mode], mults[mode], mode) for h in hs)
+                m[mode] = {"o": o, "e": e}
+            ox = sum(_exited(h) for h in hs)
+            ex = sum(_expected(h, exit_rates, exit_mult, "reported") for h in hs)
+            m["exits"] = {"o": ox, "e": ex}
+            per_firm[fid] = m
+        pool = [fid for fid, m in per_firm.items()
                 if m["n"] >= MIN_FIT_PORTFOLIO and firm_type.get(fid) in RANKED_TYPES]
-    alphas = {}
-    for key in (*MODES, "exits"):
-        obs = [per_firm[f][key]["o"] for f in fit_pool]
-        exp = [per_firm[f][key]["e"] for f in fit_pool]
-        alphas[key] = stats.fit_alpha(obs, exp)
-    for m in per_firm.values():
+        alphas = {}
         for key in (*MODES, "exits"):
-            m[key].update(stats.posterior(m[key]["o"], m[key]["e"], alphas[key]))
+            alphas[key] = stats.fit_alpha([per_firm[f][key]["o"] for f in pool],
+                                          [per_firm[f][key]["e"] for f in pool])
+        for m in per_firm.values():
+            for key in (*MODES, "exits"):
+                m[key].update(stats.posterior(m[key]["o"], m[key]["e"], alphas[key]))
+        return per_firm, alphas, len(pool)
+
+    per_firm, alphas, fit_pool = firm_metrics(holdings)
+    # the same, on deals from RECENT_FROM on: what the firm has been doing lately
+    recent_holdings = {f: rec for f, hs in holdings.items()
+                       if (rec := [h for h in hs if h.year is not None and h.year >= RECENT_FROM])}
+    recent, recent_alphas, recent_pool = firm_metrics(recent_holdings)
 
     cells = {mode: {f"{s}|{v}|{t}": round(p, 4) for (s, v, t), p in r.items()}
              for mode, r in rates.items()}
@@ -266,7 +273,8 @@ def compute(db: sqlite3.Connection) -> dict:
     listed = {f: sum(not h.counted for h in hs) for f, hs in all_holdings.items()}
     page_holdings = {f: [h for h in hs if h.on_page or h.removed] for f, hs in all_holdings.items()}
     return {"firms": per_firm, "holdings": holdings, "listed": listed, "page_holdings": page_holdings,
-            "alpha": alphas,
-            "fit_pool": len(fit_pool), "cells": cells, "country_multipliers": countries,
+            "alpha": alphas, "recent": recent, "recent_holdings": recent_holdings,
+            "recent_alpha": recent_alphas, "recent_fit_pool": recent_pool,
+            "fit_pool": fit_pool, "cells": cells, "country_multipliers": countries,
             "trackers": trackers(db),
             "expected": lambda h, mode: _expected(h, rates[mode], mults[mode], mode)}

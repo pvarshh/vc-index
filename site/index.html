@@ -124,6 +124,7 @@ tr.row{cursor:pointer}tr.row:hover td{background:var(--panel)}
 .tally span{font-size:14px}.tally small{display:block;color:var(--ink2);font-size:13px}
 .blk{margin-top:16px}
 .blk-h{padding:16px 18px 6px}
+.newest{margin-bottom:28px;padding:16px 18px 6px}.newest h3{margin:0}
 .stations{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:30px;margin-bottom:16px}
 .st{position:relative;border:1px solid var(--line);border-radius:12px;padding:16px 18px}
 .st:not(:last-child)::after{content:"";position:absolute;right:-23px;top:50%;width:12px;height:12px;border-top:2px solid var(--ink);border-right:2px solid var(--ink);transform:translateY(-50%) rotate(45deg)}
@@ -220,7 +221,7 @@ footer{border-top:1px solid var(--line);padding:24px 0 48px;color:var(--ink2);fo
   <div class="controls">
     <div class="seg" role="group" aria-label="Investor type" id="types">
       <button type="button" data-t="venture">Venture firms</button><button type="button" data-t="accelerator">Accelerators</button><button type="button" data-t="angel">Angel groups</button><button type="button" data-t="public">Government</button><button type="button" data-t="all">Everyone</button></div>
-    <div class="opts"><label>Minimum portfolio <select id="f-min"><option>10</option><option selected>25</option><option>50</option><option>100</option><option>250</option></select></label>
+    <div class="opts"><span>Deals from</span><span class="toggle" role="group" aria-label="Deals from" id="period"><button type="button" data-p="rec">2016 on</button><button type="button" data-p="all">All years</button></span><label>Minimum portfolio <select id="f-min"><option>10</option><option selected>25</option><option>50</option><option>100</option><option>250</option></select></label>
       <span>Count failures from</span><span class="toggle" role="group" aria-label="Count failures from" id="modes"><button type="button" data-m="b">Our checks + sources</button><button type="button" data-m="r">Sources only</button></span></div>
   </div>
 
@@ -270,12 +271,13 @@ footer{border-top:1px solid var(--line);padding:24px 0 48px;color:var(--ink2);fo
       <button class="more" id="grave-more" type="button">Show more</button></div></section>
 
   <section class="sec" id="since-2016"><div class="sec-h"><h2 class="serif"><span class="sq"></span>Failures since 2016</h2></div>
-    <p class="point" id="blow-point">The round data ends in 2015, so these are added by hand. Each investor links to a source.</p>
+    <p class="point" id="blow-point">Large collapses since 2016, added by hand from news reports. Each investor links to a source.</p>
     <div class="card"><div class="scroll"><table class="stack" id="blow"><thead><tr><th>Company</th><th class="n">Failed</th><th>Outcome</th><th class="n">Raised</th><th>What happened</th><th>Investors</th></tr></thead><tbody></tbody></table></div>
       <button class="more" id="blow-more" type="button">Show more</button></div></section>
 
   <section class="sec" id="data"><div class="sec-h"><h2 class="serif"><span class="sq"></span>vcgraph, the Plaid for VCs</h2></div>
     <p class="point" id="data-point">One API over about 50 venture data sources. Every record keeps its source and date.</p>
+    <div class="card newest"><h3 class="serif">Newest deals</h3><p class="card-s" id="newest-s"></p><div class="scroll"><table class="stack" id="newest"><thead><tr><th>Date</th><th>Investor</th><th>Company</th><th class="n">Round</th><th>Source</th></tr></thead><tbody></tbody></table></div></div>
     <div class="stations" id="stations"></div>
     <div class="api"><div class="card"><h3 class="serif">Download and API</h3><p class="card-s"><a href="https://github.com/pvarshh/vc-index/releases/tag/data-latest" rel="noopener">Download the graph</a> as a SQLite file, or <a href="https://github.com/pvarshh/vc-index" rel="noopener">get the code</a>. Non-commercial use; <a href="https://github.com/pvarshh/vc-index/blob/main/DATA-LICENSE.md" rel="noopener">terms by source</a>.</p>
 <pre>$ python3 -m vcgraph.api
@@ -338,10 +340,13 @@ const METRICS={
   p:{t:'Chance worse than peers',s:'Probability the true failure ratio is above 1.',v:f=>M(f)[5],show:v=>Math.round(v*100)+'%'},
   exits:{t:'Exits vs. peers',s:'Exits ÷ expected exits, pulled toward 1.0. Higher is better.',v:f=>f.x&&f.x[2]!=null?f.x[2]:0,show:v=>v.toFixed(2),ref:1},
   deaths:{v:f=>M(f)[0]},n:{v:f=>f.n}};
-let D,SRC={},byId={},pins=[],st={type:'venture',min:25,mode:'b',metric:'ratio',set:'worst',sort:'ratio',dir:'desc',q:'',country:'',shown:25,grave:10,blow:10,tbl:false};
+let D,SRC={},byId={},pins=[],st={type:'venture',min:25,period:'rec',mode:'b',metric:'ratio',set:'worst',sort:'ratio',dir:'desc',q:'',country:'',shown:25,grave:10,blow:10,tbl:false};
 try{Object.assign(st,JSON.parse(localStorage.getItem('vcindex-v1')||'{}'),{q:'',shown:25,grave:10,blow:10})}catch(e){}
-const save=()=>{try{localStorage.setItem('vcindex-v1',JSON.stringify({type:st.type,min:st.min,mode:st.mode,metric:st.metric,set:st.set,sort:st.sort,dir:st.dir}))}catch(e){}};
+const save=()=>{try{localStorage.setItem('vcindex-v1',JSON.stringify({type:st.type,min:st.min,period:st.period,mode:st.mode,metric:st.metric,set:st.set,sort:st.sort,dir:st.dir}))}catch(e){}};
 const M=f=>f[st.mode];
+// each firm's numbers for the chosen span of deal years: f.rec (from meta.recent_from on) or all years
+const PERIOD=['n','y','r','b','x','cap','dead','wins','nwins','trk'],NONE={n:0,y:null,r:[0,0,null,null,null,null],b:[0,0,null,null,null,null],x:[0,0,null],cap:[0,0],dead:[],wins:[],nwins:0,trk:1};
+function setPeriod(){for(const f of D.firms){if(!f.all){f.all={};for(const k of PERIOD)f.all[k]=f[k]}Object.assign(f,st.period==='rec'?(f.rec||NONE):f.all)}}
 const Z={.999:3.09,.975:1.96,.025:-1.96,.001:-3.09};
 function lim(q,mu){if(mu<=0)return 0;if(mu>400)return Math.max(0,mu+Z[q]*Math.sqrt(mu));let k=0,p=Math.exp(-mu),c=p;while(c<q){k++;p*=mu/k;c+=p}return Math.max(0,k-(p>0?(c-q)/p:0))}
 function verdict(o,e){if(e<=0)return 'in';if(o>lim(.999,e))return 'worst';if(o>lim(.975,e))return 'worse';if(o<lim(.025,e))return 'better';return 'in'}
@@ -364,8 +369,8 @@ function renderTop(){const c=cohort(),n=tallyOf(c),t=D.meta.totals,w=D.meta.web|
   const ex=f=>`<div><h4><button class="linkbtn" data-i="${byId[f.id]}" type="button">${esc(f.name)}</button><span>#${fmt(order.indexOf(f)+1)} of ${fmt(c.length)}, ${fmt(f.n)} companies</span></h4>${unitRows([['Failed',M(f)[0],'f',fmt(M(f)[0])],['Expected',M(f)[1],'e',M(f)[1].toFixed(1)]])}</div>`;
   $('#vs').innerHTML=c.length?ex(hiF)+(loF&&loF!==hiF?ex(loF):''):'';
   $('#lede').textContent=c.length?`Expected: how many would fail at the rate of deals at the same stage, in the same year and country.`:'No firm in this view has enough companies to rank. Try a smaller minimum portfolio or another investor type.';
-  $('#stamp').textContent=`Updated nightly. Last build ${longDate(D.meta.built_at)}.`;
-  const K=[['Investors',fmt(t.firms),`${fmt(c.length)} ${COHORT[st.type]} ranked`],['Companies',fmt(t.companies),`in ${fmt(t.countries)} countries`],['Investments',fmt(t.investments),'from funding rounds and SEC filings'],
+  const fr=D.meta.fresh;$('#stamp').textContent=`Updated nightly, last on ${longDate(D.meta.built_at)}.${fr&&fr.through?` Newest deal on record: ${longDate(fr.through)}.`:''}`;
+  const K=[['Investors',fmt(t.firms),`${fmt(c.length)} ${COHORT[st.type]} ranked`],['Companies',fmt(t.companies),`in ${fmt(t.countries)} countries`],['Investments',fmt(t.investments),fr?`${fmt(fr.deals['365'])} dated in the last 12 months`:'from funding rounds and SEC filings'],
     ['Websites checked',fmt(w.checked),`${fmt(w.verdicts.dead||0)} dead (${w.checked?Math.round(100*(w.verdicts.dead||0)/w.checked):0}%)`],['Exits',fmt((sc.acquired||0)+(sc.ipo||0)),`${fmt(sc.acquired||0)} acquisitions, ${fmt(sc.ipo||0)} IPOs`],['Funds',fmt(t.funds),'from SEC Form D and ADV']];
   $('#kpis').innerHTML=K.map(([l,v,s])=>`<div><dt>${esc(l)}</dt><dd>${esc(v)}</dd><small>${esc(s)}</small></div>`).join('')}
 
@@ -461,7 +466,7 @@ function caseFile(f){
   const pgRows=f.pgdead.slice(0,60).map(ci=>{const c=D.companies[ci];return `<tr><td>${esc(c[0])}</td><td>${howWeKnow(c)}</td></tr>`}).join('');
   const wins=f.wins.slice(0,15).map(i=>esc(D.companies[i][0])).join(', ');
   const shame=f.shame.map(i=>{const b=D.blowups[i];return `<li><a href="${esc((b.sources||[])[0]||'#')}" rel="noopener">${esc(b.company)}</a>, ${esc(b.collapsed||'')}. ${esc(b.summary||'')}</li>`}).join('');
-  const head=`<h3 class="serif">${esc(f.name)}</h3><p class="sub"><span class="dot" style="background:var(--${f.reg})"></span>${esc(TYPES[f.type]||f.type)}${f.country?', '+esc(f.country):''}, invests most in ${esc(REG[f.reg])}${f.y?(f.y[0]===f.y[1]?`, deals in ${f.y[0]}`:`, deals from ${f.y[0]} to ${f.y[1]}`):''}${f.funds?`, ${plural(f.funds[0],'fund','funds')} in SEC filings${f.funds[1]?` since ${esc(f.funds[1])}`:''}`:''}. Sources: ${srcNames(f.src)}.</p>`;
+  const head=`<h3 class="serif">${esc(f.name)}</h3><p class="sub"><span class="dot" style="background:var(--${f.reg})"></span>${esc(TYPES[f.type]||f.type)}${f.country?', '+esc(f.country):''}, invests most in ${esc(REG[f.reg])}${f.y?(f.y[0]===f.y[1]?`, deals in ${f.y[0]}`:`, deals from ${f.y[0]} to ${f.y[1]}`):''}${f.funds?`, ${plural(f.funds[0],'fund','funds')} in SEC filings${f.funds[1]?` since ${esc(f.funds[1])}`:''}`:''}. Sources: ${srcNames(f.src)}.${st.period==='rec'&&f.all&&f.all.n>f.n?` The numbers below count its ${fmt(f.n)} deals from ${D.meta.recent_from} on, of ${fmt(f.all.n)} on record.`:''}</p>`;
   if(!ranked)return `<div class="case">${head}<dl class="ckpi">${kp('Companies on record',fmt(f.n),'with a public record of the investment')}${f.pg?kp('On its website',fmt(f.pg[0]),`${fmt(f.pg[2])} of ${fmt(f.pg[1])} checked are dead`):''}${f.hid?kp('Failed YC companies listed',fmt(f.hid[0]),`about ${f.hid[1].toFixed(0)} expected`):''}</dl><p class="big">${esc(whyNot(f))}</p>${siteFindings(f)}${pgRows?`<h4>Failed but still on its website</h4><div class="scroll"><table class="stack"><thead><tr><th>Company</th><th>How we know</th></tr></thead><tbody>${pgRows}</tbody></table></div>`:''}</div>`;
   const x=f.x;
   return `<div class="case">${head}
@@ -500,10 +505,11 @@ function renderGrave(){const top=D.graveyard.slice(0,24),sum=D.graveyard.reduce(
   $('#grave tbody').innerHTML=D.graveyard.slice(0,st.grave).map(([ci,fs])=>{const c=D.companies[ci];return `<tr><td class="nm">${esc(c[0])}</td><td>${esc(c[1]||'')}</td><td>${esc(c[2]||'')}</td><td class="n">${money(c[3])}</td><td>${fs.length?fs.map(i=>`<button class="linkbtn" data-i="${i}" type="button">${esc(D.firms[i].name)}</button>`).join(', '):'<span class="sub">No investors on record</span>'}</td></tr>`}).join('');
   $('#grave-more').hidden=st.grave>=D.graveyard.length}
 function renderBlow(){const b=D.blowups.slice().sort((a,c)=>(c.collapsed||0)-(a.collapsed||0)||(c.raised_usd||0)-(a.raised_usd||0)),sum=b.reduce((s,x)=>s+(+x.raised_usd||0),0);
-  if(b.length)$('#blow-point').textContent=`The round data ends in 2015, so these are added by hand: ${fmt(b.length)} so far, ${money(sum)} raised. Each investor links to a source.`;
+  if(b.length)$('#blow-point').textContent=`Large collapses since 2016, added by hand from news reports: ${fmt(b.length)} so far, ${money(sum)} raised. Each investor links to a source.`;
   $('#blow tbody').innerHTML=b.slice(0,st.blow).map(x=>`<tr><td><span class="nm">${esc(x.company)}</span><div class="sub">${esc(x.country||'')}${x.founded?`, founded ${esc(x.founded)}`:''}</div></td><td class="n">${esc(x.collapsed||'')}</td><td>${esc(OUTCOME[x.outcome]||x.outcome||'')}</td><td class="n">${money(x.raised_usd)}${x.peak_valuation_usd?`<div class="sub">peak value ${money(x.peak_valuation_usd)}</div>`:''}</td><td style="min-width:300px">${esc(x.summary||'')}${x.note?`<div class="sub">${esc(x.note)}</div>`:''}<div class="sub">Sources: ${(x.sources||[]).map(u=>{let h=u;try{h=new URL(u).hostname.replace(/^www\./,'')}catch(e){}return `<a href="${esc(u)}" rel="noopener">${esc(h)}</a>`}).join(', ')}</div></td><td style="min-width:180px">${x.investors.map(([n,i,u])=>`${i!=null?`<button class="linkbtn" data-i="${i}" type="button">${esc(n)}</button>`:esc(n)}${u?` <a class="sub" href="${esc(u)}" rel="noopener">source</a>`:''}`).join(', ')}</td></tr>`).join('')||'<tr><td colspan="6" class="status">The curated list is still being compiled.</td></tr>';
   $('#blow-more').hidden=st.blow>=b.length;$('#blow-more').textContent=`Show ${fmt(Math.min(10,b.length-st.blow))} more of ${fmt(b.length-st.blow)}`}
 
+const DEALSRC={sec_form_d:'SEC Form D, board seat',techeu:'Tech.eu',fliar:'FLIAR',yc:'YC directory'};
 function renderData(){const m=D.meta,t=m.totals,w=m.web||{verdicts:{}},src=m.sources,conn=src.filter(s=>!KNOWN.has(s.id)),open=src.filter(s=>FAMILIES[2][1].includes(s.id)),pf=srcOf('portfolios');
   const li=(a,b)=>`<li><span>${a}</span><b>${b}</b></li>`;
   $('#stations').innerHTML=[
@@ -511,6 +517,8 @@ function renderData(){const m=D.meta,t=m.totals,w=m.web||{verdicts:{}},src=m.sou
     `<div class="st"><h3 class="serif">Check</h3><ul>${li('Company websites checked',fmt(w.checked))}${li('Dead',fmt(w.verdicts.dead||0))}${li('Redirected or acquired',fmt((w.verdicts.moved||0)+(w.verdicts.acquired||0)))}${li('Exits marked on firm pages',fmt(pf.outcomes||0))}${li('Acquisitions found in SEC filings',fmt(srcOf('sec_acquisitions').outcomes||0))}</ul></div>`,
     `<div class="st"><h3 class="serif">Resolve</h3><ul class="merge"><li><span>Gaingels Ventures LLC<br>Gaingels Management LLC<br>Gaingels</span><b>Gaingels</b></li><li><span>Blast<br>Blast.club</span><b>Blast</b></li><li><span>webvan.com<br>crunchbase /organization/webvan</span><b>Webvan</b></li></ul></div>`,
     `<div class="st hub"><h3 class="serif">The graph</h3><ul>${li('Investors',fmt(t.firms))}${li('Companies',fmt(t.companies))}${li('Investments',fmt(t.investments))}${li('Outcomes',fmt(t.outcomes))}${li('Funds',fmt(t.funds))}</ul></div>`].join('');
+  const fr=m.fresh;if(fr){$('#newest-s').textContent=`Dated in the last 30 days: ${fmt(fr.deals['30'])}. Last 90 days: ${fmt(fr.deals['90'])}. Last 12 months: ${fmt(fr.deals['365'])}.`;
+    $('#newest tbody').innerHTML=fr.newest.slice(0,15).map(([d,fs,ci,s,a])=>{const c=D.companies[ci],nm=fs.slice(0,3).map(i=>esc(D.firms[i].name)).join(', ')+(fs.length>3?`, and ${fs.length-3} more`:'');return `<tr class="row" data-i="${fs[0]}" tabindex="0"><td>${esc(longDate(d))}</td><td>${nm}</td><td>${esc(c[0])}</td><td class="n">${a?money(a):''}</td><td>${esc(DEALSRC[s]||(SRC[s]||{}).name||s)}</td></tr>`}).join('')}
   const ids=m.ids||{};$('#ids').innerHTML=Object.keys(ids).length?`<span class="sub" style="border:0;padding:2px 0">Look up by:</span>`+Object.entries(ids).map(([k,v])=>`<span>${esc(IDNAME[k]||k)} <b>${fmt(v)}</b></span>`).join(''):'';
   const row=s=>`<tr><td>${s.url&&/^https?:/.test(s.url)?`<a href="${esc(s.url)}" rel="noopener">${esc(s.name)}</a>`:esc(s.name)}</td><td class="n" style="text-align:left">${esc(s.as_of||'live')}</td><td class="n">${fmt(s.firms)}</td><td class="n">${fmt(s.companies)}</td><td class="n">${fmt(s.investments)}</td><td class="n">${fmt(s.outcomes)}</td><td class="sub">${esc(s.license||'')}</td></tr>`;
   const sum=k=>conn.reduce((a,s)=>a+(s[k]||0),0);
@@ -526,13 +534,14 @@ function renderMethod(){const m=D.meta,t=m.totals,cm=Object.entries(m.country_mu
     ['Controls for','Stage, year and country. Not sector, since choosing sectors is part of picking.'],
     ['Country records',cm.length?`Recorded failures run from ${cm[0][1]}× the average in ${esc(cm[0][0])} to ${cm[cm.length-1][1]}× in ${esc(cm[cm.length-1][0])}, after stage and year. Expected failures are scaled to match.`:''],
     ['Exits beat dead sites',`A redirect to another company, a reported acquisition or IPO, an exit label on the firm's own page, or an SEC filing that names a buyer (${fmt(srcOf('sec_acquisitions').outcomes||0)} found).`],
-    ['Portfolio pages','A company seen only on a firm\'s current page doesn\'t count. One on an archived copy does.'],
+    ['Portfolio pages','A company seen only on a firm\'s current page doesn\'t count. One on an archived copy does, and so does one that appears after an earlier full copy without it, dated to when it appeared.'],
+    ['Years',`The rankings use deals from ${m.recent_from} on unless "All years" is picked. Most older deals come from Crunchbase\'s 2013 and 2015 exports.`],
     ['Board seats',`${fmt(srcOf('sec_form_d').investments||0)} investments come from Form D directors who also appear on a fund manager's filings.`],
     ['Two counts','"Our checks + sources" uses our website checks and reported shutdowns. "Sources only" uses reported shutdowns. Firms are compared within the same count.'],
-    ['Shrinkage',`Empirical-Bayes prior fitted on ${fmt(m.fit_pool)} investors with 10 or more companies (strength ${m.alpha.reported}).`],
+    ['Shrinkage',`Empirical-Bayes prior fitted on ${fmt(st.period==='rec'?m.recent_fit_pool:m.fit_pool)} investors with 10 or more companies (strength ${(st.period==='rec'?m.recent_alpha:m.alpha)[st.mode==='r'?'reported':'broad']}).`],
     ['Not measured','Returns. A firm near the top can still return its funds many times over. Fire-sale acquisitions count as exits.'],
     ['Skipped','Sites that block bots, or whose robots.txt asks AI agents to stay out.'],
-    ['Updates','Firm pages and YC weekly, SEC data and Wikidata monthly, every company website at least monthly. A build only goes live if its tests pass.']].filter(x=>x[1]);
+    ['Updates','SEC filings nightly, firm pages and YC weekly, Wikidata monthly, every company website at least monthly. A build only goes live if its tests pass.']].filter(x=>x[1]);
   $('#method-body').innerHTML=`
   <div class="mblk"><h3 class="serif">Worked example</h3><p class="card-s">Expected: the failure rate of all deals at the same stage, in the same year and country, added up over the firm's companies.</p>
     <div class="card" style="margin-top:12px"><div class="scroll"><table><thead><tr><th>Firm</th><th class="n">Companies</th><th class="n">Failed</th><th class="n">Expected</th><th class="n">Failed ÷ expected</th><th class="n">Failure ratio</th><th class="n">90% interval</th></tr></thead><tbody>${work.map(wrow).join('')}</tbody></table></div></div></div>
@@ -552,7 +561,7 @@ function gallery(){const best={};
   return KINDS.filter(([k])=>best[k]).map(([k,l])=>{const[c,ev]=best[k],mt=KRX[k]?ev.match(KRX[k]):null;let q=(mt?mt[0]:ev).trim().replace(/^…/,'');if(q.length>130)q=q.slice(0,128)+'…';
     return `<figure><figcaption>${esc(l)}</figcaption><b>${esc(c[0])}</b><small>${esc(c[7]||'')}${c[3]?`, raised ${money(c[3])}`:''}</small>${KRX[k]?`<q>${esc(q[0].toUpperCase()+q.slice(1))}</q>`:`<p class="ev">${esc(q[0].toUpperCase()+q.slice(1))}</p>`}</figure>`}).join('')}
 
-function renderAll(){$$('#types button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===st.type));$$('#modes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===st.mode));$$('#metric button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===st.metric));
+function renderAll(){$$('#period button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.p===st.period));$$('#types button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===st.type));$$('#modes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===st.mode));$$('#metric button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===st.metric));
   renderTop();renderBig();drawPlot();renderTally();renderLedger();renderListed();save()}
 
 const tip=$('#tip');
@@ -578,6 +587,7 @@ function pick(j){const x=hits[j];if(!x)return;$('#q-list').hidden=true;$('#q').s
 
 function bind(){
   $('#types').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.type=b.dataset.t;st.shown=25;listedShown=10;renderAll()}});
+  $('#period').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.period=b.dataset.p;st.shown=25;setPeriod();renderMethod();renderAll()}});
   $('#modes').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.mode=b.dataset.m;renderAll()}});
   $('#metric').addEventListener('click',e=>{const b=e.target.closest('button');if(b){st.metric=b.dataset.k;renderAll()}});
   $('#f-min').value=st.min;$('#f-min').addEventListener('change',e=>{st.min=+e.target.value;st.shown=25;renderAll()});
@@ -622,7 +632,7 @@ async function load(){const res=await fetch('data/vcindex.json',{cache:'no-cache
 load().then(d=>{D=d;D.meta.sources.forEach(s=>SRC[s.id]=s);D.firms.forEach((f,i)=>byId[f.id]=i);
   $('#f-country').insertAdjacentHTML('beforeend',[...new Set(D.firms.filter(f=>f.n>=10&&f.country).map(f=>f.country))].sort().map(c=>`<option>${esc(c)}</option>`).join(''));
   $('#firmlist').innerHTML=D.firms.filter(f=>f.n>=10).map(f=>`<option value="${esc(f.name)}">`).join('');
-  legend();bind();renderGrave();renderBlow();renderData();renderMethod();renderHidden();renderAll();route();
+  setPeriod();legend();bind();renderGrave();renderBlow();renderData();renderMethod();renderHidden();renderAll();route();
 }).catch(e=>{$('#lede').textContent=`The data didn't load: ${e.message}. Build it with python3 -m vcindex.export and serve the site folder over HTTP.`});
 }
 </script>

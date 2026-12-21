@@ -27,6 +27,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from . import firstseen
 from .classify import classify
 from .connectors import all_connectors
 from .normalize import brands_agree, display_name, domain, firm_stem, firm_strict_key, name_key
@@ -466,8 +467,15 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     investments = []
     round_mix: dict[str, Counter] = defaultdict(Counter)
     missing = Counter()
+    seen = firstseen.Register()
+    track = firstseen.tracked_sources()
     for s in sources:
-        for r in read_staging(s, "investment"):
+        rows = list(read_staging(s, "investment"))
+        if s in track:
+            seen.update(s, rows)
+            rows = [seen.mark(s, r) for r in rows]
+            stats[f"listed_new_{s}"] = sum(r.get("round_key") == "listed:new" for r in rows)
+        for r in rows:
             fid = firm_id.get(_node(s, r["firm_key"]))
             cid = company_id.get(_node(s, r["company_key"]))
             if not fid or not cid:
@@ -478,6 +486,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
                                 r.get("round_key"), 1 if r.get("lead") else None))
             round_mix[fid][r.get("round_type") or "unknown"] += 1
     stats["investments_unlinked"] = sum(missing.values())
+    seen.save()
+    stats.update(seen.stats)
 
     firm_rows = []
     firm_refs = []

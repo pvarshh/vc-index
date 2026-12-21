@@ -1,12 +1,14 @@
-"""Data-quality rules: display names, investor types, same-named firms and which
-crawled portfolio pages count."""
+"""Data-quality rules: display names, investor types, same-named firms, which
+crawled portfolio pages count, and how recent deals are dated."""
 
 import unittest
 from collections import Counter
 
 from vcgraph.classify import classify
-from vcgraph.connectors.portfolios import (clean_names, duplicate_sites, good_name, plausible_exits,
-                                           portfolio_path)
+from vcgraph.connectors.portfolios import (clean_names, duplicate_sites, entry_year, good_name,
+                                           plausible_exits, portfolio_path)
+from vcgraph.connectors.sec_form_d import submission_rows
+from vcgraph.firstseen import Register
 from vcgraph.normalize import display_name, fix_mojibake
 from vcgraph.resolve import _homonyms
 
@@ -90,6 +92,74 @@ class PortfolioPageTests(unittest.TestCase):
         names = {"a.com": "Visit", "b.com": "Visit", "c.com": "Visit", "d.com": "Delta", "e.com": "Acme VC"}
         self.assertEqual(clean_names(names, "Acme VC"),
                          {"a.com": "A", "b.com": "B", "c.com": "C", "d.com": "Delta", "e.com": "E"})
+
+
+class RecentDealTests(unittest.TestCase):
+    sizes = {"20230301000000": 90, "20250301000000": 100}
+
+    def test_added_after_a_full_copy_is_dated_on_arrival(self):
+        self.assertEqual(entry_year(None, self.sizes, 120, 2026), 2026)       # only on today's page
+        self.assertEqual(entry_year("20250301000000", self.sizes, 120, 2026), 2025)
+
+    def test_no_date_without_an_earlier_full_copy(self):
+        self.assertIsNone(entry_year("20230301000000", self.sizes, 120, 2026))  # on the first copy we have
+        self.assertIsNone(entry_year(None, {"20250301000000": 30}, 120, 2026))  # earlier copy shows a fraction
+        self.assertIsNone(entry_year(None, {"20190301000000": 100}, 120, 2026))  # too long ago to date
+
+    def test_edgar_filing_becomes_data_set_rows(self):
+        txt = """<SEC-HEADER>
+FILED AS OF DATE:\t\t20261218
+FILE NUMBER:\t\t021-608825
+</SEC-HEADER><XML><?xml version="1.0"?>
+<edgarSubmission><testOrLive>LIVE</testOrLive>
+<primaryIssuer><cik>0002170818</cik><entityName>Acme Robotics, Inc.</entityName>
+<issuerAddress><city>Austin</city><stateOrCountry>TX</stateOrCountry>
+<stateOrCountryDescription>TEXAS</stateOrCountryDescription></issuerAddress>
+<yearOfInc><value>2024</value></yearOfInc></primaryIssuer>
+<relatedPersonsList><relatedPersonInfo><relatedPersonName><firstName>Jane</firstName>
+<lastName>Roe</lastName></relatedPersonName><relatedPersonAddress><city>Menlo Park</city>
+<stateOrCountry>CA</stateOrCountry><zipCode>94025</zipCode></relatedPersonAddress>
+<relatedPersonRelationshipList><relationship>Director</relationship></relatedPersonRelationshipList>
+</relatedPersonInfo></relatedPersonsList>
+<offeringData><industryGroup><industryGroupType>Other Technology</industryGroupType></industryGroup>
+<typeOfFiling><dateOfFirstSale><value>2026-12-01</value></dateOfFirstSale></typeOfFiling>
+<offeringSalesAmounts><totalOfferingAmount>12000000</totalOfferingAmount>
+<totalAmountSold>12000000</totalAmountSold></offeringSalesAmounts></offeringData>
+</edgarSubmission></XML>"""
+        rows = submission_rows("0001493152-26-057306", txt)
+        self.assertEqual(rows["FORMDSUBMISSION"], [["0001493152-26-057306", "021-608825", "2026-12-18", "LIVE"]])
+        self.assertEqual(rows["ISSUERS"][0][1:5], ["YES", "0002170818", "Acme Robotics, Inc.", "Austin"])
+        self.assertEqual(rows["RELATEDPERSONS"][0][1:4], ["Jane", "", "Roe"])
+        self.assertEqual(rows["RELATEDPERSONS"][0][7:9], ["94025", "Director"])
+        self.assertEqual(rows["OFFERING"][0][4], "2026-12-01")
+        self.assertIsNone(submission_rows("0001493152-26-000001", ""))
+
+    def test_listing_first_seen_after_the_baseline_counts(self):
+        import pathlib, tempfile
+        path = pathlib.Path(tempfile.mkdtemp()) / "first_seen.json"
+        base = [{"firm_key": "a16z", "company_key": f"c{i}.com"} for i in range(100)]
+        r = Register(path, "2026-12-21")
+        r.update("a16z", base)
+        r.save()
+        new = {"firm_key": "a16z", "company_key": "new.com", "date": "2026-12-20"}
+        undated = {"firm_key": "a16z", "company_key": "undated.com"}
+        old = {"firm_key": "a16z", "company_key": "old.com", "date": "2019-05-01"}
+        r = Register(path, "2026-12-28")
+        r.update("a16z", base + [new, undated, old])
+        self.assertEqual(r.mark("a16z", new), {**new, "round_key": "listed:new"})
+        self.assertEqual(r.mark("a16z", undated)["date"], "2026-12-28")
+        self.assertEqual(r.mark("a16z", old), old)            # an old deal newly shown
+        self.assertEqual(r.mark("a16z", base[0]), base[0])    # baseline: not new
+
+    def test_many_listings_at_once_are_a_redesign(self):
+        import pathlib, tempfile
+        path = pathlib.Path(tempfile.mkdtemp()) / "first_seen.json"
+        base = [{"firm_key": "f", "company_key": f"c{i}"} for i in range(100)]
+        r = Register(path, "2026-12-21")
+        r.update("f", base)
+        surge = [{"firm_key": "f", "company_key": f"x{i}"} for i in range(80)]
+        r.update("f", base + surge)
+        self.assertEqual(r.mark("f", surge[0]), surge[0])
 
 
 if __name__ == "__main__":

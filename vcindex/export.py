@@ -17,7 +17,7 @@ from vcgraph.resolve import DB_PATH
 from vcgraph.records import ROOT
 
 from . import stats
-from .index import MODES, compute
+from .index import MODES, RECENT_FROM, compute
 
 OUT = ROOT / "site" / "data" / "vcindex.json"
 
@@ -45,6 +45,8 @@ def region(country: str | None) -> str:
     return "row"
 MIN_PORTFOLIO = 5
 GRAVEYARD_SIZE = 400
+NEWEST = 30            # newest dated deals shown on the site
+NEWEST_TYPES = {"vc", "corporate_vc", "accelerator", "angel_group"}
 
 
 def _r(x: float | None, nd: int = 3):
@@ -161,25 +163,21 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     rows = []
     empty = {"n": 0, **{k: {"o": 0, "e": 0, "mean": None, "lo": None, "hi": None, "p_worse": None}
                         for k in (*MODES, "exits")}}
-    for fid in firm_ids:
-        m, f = res["firms"].get(fid) or empty, firms[fid]
-        hs = res["holdings"].get(fid, [])
+    cap = lambda lst: sum(company[h.company_id]["total"] or 0 for h in lst)
+
+    def period(m: dict, hs: list) -> dict:
+        """A firm's numbers over one span of deal years."""
         years = [h.year for h in hs if h.year]
         dead_r = [h for h in hs if h.reported_status == "closed"]
         dead_b = [h for h in hs if h.status == "presumed_closed" and h.reported_status not in ("ipo", "acquired", "closed")]
         wins = [h for h in hs if h.status in ("ipo", "acquired")]
-        cap = lambda lst: sum(company[h.company_id]["total"] or 0 for h in lst)
-        regs = Counter(region(h.country) for h in hs if h.country)
-        reg = regs.most_common(1)[0][0] if regs else region(f["country"])
         packed = {}
         for mode in MODES:
             p = m[mode]
             packed[mode[0]] = [p["o"], _r(p["e"], 2), _r(p["mean"]), _r(p["lo"]), _r(p["hi"]), _r(p["p_worse"], 4)]
-        pg = pages.get(fid)
         x = m["exits"]
-        rows.append({
-            "id": fid, "name": f["name"], "type": f["type"], "country": f["country"], "reg": reg,
-            "src": f["sources"], "n": m["n"], "y": [min(years), max(years)] if years else None,
+        return {
+            "n": m["n"], "y": [min(years), max(years)] if years else None,
             **packed, "x": [x["o"], _r(x["e"], 2), _r(x["mean"])],
             "cap": [int(cap(dead_r)), int(cap(dead_r) + cap(dead_b))],
             "dead": [[co(h.company_id), h.year, h.stage] for h in
@@ -187,8 +185,22 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
             "wins": [co(h.company_id) for h in
                      sorted(wins, key=lambda h: -(company[h.company_id]["total"] or 0))[:60]],
             "nwins": len(wins),
-            "shame": shame.get(fid, []),
             "trk": round(sum(h.tracker != "untracked" for h in hs) / len(hs), 3) if hs else 0,
+        }
+
+    for fid in firm_ids:
+        m, f = res["firms"].get(fid) or empty, firms[fid]
+        hs = res["holdings"].get(fid, [])
+        regs = Counter(region(h.country) for h in hs if h.country)
+        reg = regs.most_common(1)[0][0] if regs else region(f["country"])
+        pg = pages.get(fid)
+        rec = res["recent"].get(fid)
+        rows.append({
+            "id": fid, "name": f["name"], "type": f["type"], "country": f["country"], "reg": reg,
+            "src": f["sources"], **period(m, hs),
+            # the same numbers on deals from RECENT_FROM on (the site's default view)
+            "rec": period(rec, res["recent_holdings"][fid]) if rec else None,
+            "shame": shame.get(fid, []),
             "nl": res["listed"].get(fid, 0),
             "pg": [pg["listed"], pg["checked"], len(pg["dead"])] if pg else None,
             "gone": pg["gone"] if pg else None,
@@ -246,6 +258,40 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     web_why = Counter(r.get("why") for r in web.values() if r.get("v") == "dead")
     web_dates = sorted({r.get("checked") for r in web.values() if r.get("checked")})
 
+    # how current the data is: the newest dated deals, and how many fall in each recent window
+    today = time.strftime("%Y-%m-%d")
+    dated = "length(date) = 10 AND date <= ?"
+    through = db.execute(f"SELECT MAX(date) FROM investment WHERE {dated}", (today,)).fetchone()[0]
+    windows = {}
+    for days in (30, 90, 365):
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
+        windows[str(days)] = db.execute(f"SELECT COUNT(*) FROM investment WHERE {dated} AND date > ?",
+                                        (today, since)).fetchone()[0]
+    # one row per company and day with all its investors; no investor in more than two rows
+    groups: dict[tuple[str, str], list] = {}
+    per_firm: Counter = Counter()
+    for d, fid, cid, src, amt in db.execute(
+            f"SELECT date, firm_id, company_id, source, round_amount_usd FROM investment WHERE {dated} "
+            "ORDER BY date DESC LIMIT 2000", (today,)):
+        # startup investors a reader would know from somewhere besides SEC filings
+        f = firms.get(fid) or {}
+        if fid not in f_index or f.get("type") not in NEWEST_TYPES or \
+                not set((f.get("sources") or "").split(",")) - {"sec_form_d", "sec_adv"}:
+            continue
+        g = groups.get((d, cid))
+        if g is None:
+            if len(groups) >= NEWEST or per_firm[fid] >= 2:
+                continue
+            g = groups[(d, cid)] = [d, [], co(cid), src, int(amt) if amt else None]
+        if f_index[fid] not in g[1]:
+            g[1].append(f_index[fid])
+            per_firm[fid] += 1
+    newest = list(groups.values())
+    year_counts = dict(db.execute(
+        "SELECT CAST(substr(date, 1, 4) AS INT) y, COUNT(*) FROM investment WHERE date >= '2000' "
+        "AND substr(date, 1, 4) <= ? AND coalesce(round_key, '') <> 'listed:now' GROUP BY y ORDER BY y",
+        (today[:4],)))
+
     doc = {
         "meta": {"built_at": time.strftime("%Y-%m-%d"), "alpha": {k: _r(v) for k, v in res["alpha"].items()},
                  "fit_pool": res["fit_pool"], "totals": totals, "status_counts": status_counts,
@@ -253,7 +299,11 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
                  "min_portfolio": MIN_PORTFOLIO, "ids": ids, "trackers": {k: _r(v) for k, v in res["trackers"].items()},
                  "web": {"checked": len(web), "verdicts": dict(web_counts), "dead_why": dict(web_why),
                          "dates": [web_dates[0], web_dates[-1]] if web_dates else None},
-                 "yc_batches": {str(y): [batch_n[y], batch_d[y]] for y in sorted(batch_n)}},
+                 "yc_batches": {str(y): [batch_n[y], batch_d[y]] for y in sorted(batch_n)},
+                 "recent_from": RECENT_FROM, "recent_alpha": {k: _r(v) for k, v in res["recent_alpha"].items()},
+                 "recent_fit_pool": res["recent_fit_pool"],
+                 "fresh": {"through": through, "deals": windows, "newest": newest,
+                           "years": {str(y): n for y, n in year_counts.items()}}},
         "firms": rows, "directory": directory, "companies": co_rows, "graveyard": graveyard,
         "blowups": blowups, "funnel": funnel,
     }

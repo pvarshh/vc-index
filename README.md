@@ -34,7 +34,12 @@ project collects itself:
   spam links planted on hacked pages are dropped. A company in an old copy
   and missing from today's page is one the firm removed (`round_key`
   `listed:then`), counted only when today's page lists at least half as many
-  companies as the biggest archived copy.
+  companies as the biggest archived copy. A company that appears after an
+  earlier copy without it (`listed:new`) was added since: it is dated to the
+  copy that first shows it, or to today's page, and counts, since it was seen on
+  arrival. The earlier copy must list at least 70% as many companies as the
+  later one and be at most two years older; against other sources' round
+  dates, 89% of these fall within two years.
 - **Our website check** (`websites`): we visit every company's domain. Dead
   means the domain no longer resolves, is parked or for sale, shows only a
   hosting placeholder or a Cloudflare "origin gone" page, says it shut down, or
@@ -57,8 +62,13 @@ project collects itself:
   venture fund's Form D names the people at its manager. A director who matches
   one person on exactly one manager's funds (name and postal code, the fund
   filing within five years before to two years after the company's) makes that
-  firm an investor. Platform officers on more than 60 boards and issuers that
-  are themselves vehicles (SPVs, syndicates, funds) are left out.
+  firm an investor. Directors often give the company's address instead, so a
+  match by name alone also counts (`formd:board_name`) when the name is on 40
+  boards or fewer; checked against firms' own portfolio pages, these show up
+  there as often as address matches do. Platform officers on more than 60
+  boards and issuers that are themselves vehicles (SPVs, syndicates, funds) are
+  left out. Filings since the latest quarterly data set are read nightly from
+  EDGAR's daily indexes (`data/raw/sec_form_d/live_d.zip`, same tables).
 - **Acquisitions in SEC filings** (`sec_acquisitions`): for every company the
   graph presumes dead, EDGAR full-text search for "acquisition of <name>",
   "acquired <name>" and the like in 8-K, 10-K, 10-Q, 20-F, 6-K and S-4 filings
@@ -148,8 +158,8 @@ python3 -m vcgraph unschedule       # remove both agents
 
 - **refresh**, nightly at 02:17 (`python3 -m vcgraph refresh`, see
   `vcgraph/pipeline.py`). Each source is fetched on its own cadence: firm
-  pages and YC weekly, SEC data sets, Wikidata and Tech.eu monthly, pinned
-  snapshots never. A source downloaded again is backed up first and rolled back
+  pages and YC weekly, SEC Form D nightly (new filings from EDGAR's daily
+  indexes), Form ADV, Wikidata and Tech.eu monthly, pinned snapshots never. A source downloaded again is backed up first and rolled back
   if the fetch fails or yields under 70% of its last record count. Firm sites
   are re-crawled weekly (a site that fails keeps its last good crawl for 60
   days). The website check covers new domains nightly and rechecks verdicts
@@ -231,7 +241,11 @@ Two kinds of reporting bias are handled explicitly:
 - **Survivorship in portfolio pages.** Firms take dead companies off their
   websites. A holding known only from a firm's current portfolio page stays in
   the graph but does not count toward mortality. It counts once an earlier
-  archived copy of the page lists it, or another source records the round.
+  archived copy of the page lists it, once it appears after an earlier full
+  copy that lacked it, or once another source records the round.
+- **Recent deals by default.** The site ranks deals from 2016 on
+  (`RECENT_FROM`), with its own empirical-Bayes prior; "All years" adds the
+  older deals, most of them from Crunchbase's 2013 and 2015 exports.
 
 - **Mortality ratio** O/E, shrunk toward 1 under a Gamma prior fitted by
   empirical Bayes across firms with ten or more companies (posterior mean,

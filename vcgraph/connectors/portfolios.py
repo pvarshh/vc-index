@@ -187,6 +187,25 @@ def plausible_exits(exits: dict, listed: int) -> bool:
     return len(exits) < EXIT_MIN_MARKS or len(exits) <= EXIT_MAX_SHARE * listed
 
 
+FULL_COPY = 0.7     # an earlier copy this big next to the later listing showed the whole portfolio
+MAX_GAP_YEARS = 2   # between that copy and the one that first shows the company
+
+
+def entry_year(seen: str | None, sizes: dict[str, int], live: int, year_now: int) -> int | None:
+    """The year a company was added to the firm's page, when an earlier full copy
+    of the page lacked it: (seen) the capture it first appears in, or None if it
+    is only on today's page. A company that was on the first copy we have, or
+    after a gap too long to date, returns None."""
+    before = [ts for ts in sizes if seen is None or ts < seen]
+    if not before:
+        return None
+    prev = max(before)
+    later_size, later_year = (sizes[seen], int(seen[:4])) if seen else (live, year_now)
+    if later_year - int(prev[:4]) > MAX_GAP_YEARS or sizes[prev] < FULL_COPY * later_size:
+        return None
+    return later_year if seen else min(int(prev[:4]) + 1, year_now)
+
+
 def venture_domains() -> set[str]:
     """Domains of companies other sources record a funding round in: the test of
     whether a crawled page lists startups at all, rather than members, clients,
@@ -1183,6 +1202,7 @@ def parse(refresh: bool = False) -> dict:
         hosts[res.get("site_seed") or p.stem] = {h for h in map(page_host, urls) if h}
     dupes = duplicate_sites(hosts, {d for d, s in all_seeds.items() if s.get("curated")})
     dropped: Counter = Counter()
+    stats: Counter = Counter()
     with StagingWriter(SOURCE) as w:
         written: set[str] = set()
         exited: set[str] = set()
@@ -1223,9 +1243,12 @@ def parse(refresh: bool = False) -> dict:
                 if (arch / f"{seed_d}.json").exists():
                     caps.update(load_json(arch / f"{seed_d}.json"))
             first: dict[str, int] = {}
+            seen: dict[str, str] = {}
+            sizes: dict[str, int] = {}
             names: dict[str, str] = {}
             caps = {ts: comp for ts, comp in caps.items() if not _PARK_HOSTS.intersection(comp)}
             for ts, comp in sorted(caps.items()):
+                sizes[ts] = 0
                 for d, name in comp.items():
                     if name.startswith("{"):
                         row = json.loads(name)
@@ -1235,7 +1258,9 @@ def parse(refresh: bool = False) -> dict:
                                                  f"https://web.archive.org/web/{ts}/{seed_d}"))
                     if spam_link(name, d):
                         continue
+                    sizes[ts] += 1
                     first.setdefault(d, int(ts[:4]))
+                    seen.setdefault(d, ts)
                     names.setdefault(d, good_name(name, d))
             # a removal only counts when today's page is a full listing, not a stub or a
             # JS shell that shows a fraction of what the archived copies did
@@ -1264,14 +1289,21 @@ def parse(refresh: bool = False) -> dict:
                 # Today's page lists survivors only (firms drop dead companies), so
                 # only a listing in an earlier archived copy can speak to mortality.
                 # "then": in an archived copy, gone from today's page (the firm removed it).
+                # "new": added since an earlier full copy of the page that lacked it, so
+                # seen on arrival, before it had any chance to die and be dropped.
                 archived = d in first and first[d] < year_now
                 gone = archived and d not in live and len(live) >= max(MIN_COMPANIES, biggest // 2)
+                entered = entry_year(seen.get(d), sizes, len(live), year_now)
                 year = None
                 m = re.fullmatch(r"[A-Z](\d{2})", batch.get(d, ""))
                 if m:
                     year = min(2000 + int(m.group(1)), year_now)
+                elif entered:
+                    year = entered
                 elif caps:
                     year = first.get(d, year_now)
+                if entered and not archived:
+                    stats["listed since an earlier full copy"] += 1
                 if d not in written:
                     written.add(d)
                     w.write({"kind": "company", "key": d, "name": name, "domain": d, "ids": {"domain": d}})
@@ -1285,6 +1317,8 @@ def parse(refresh: bool = False) -> dict:
                 w.write({"kind": "investment", "firm_key": fk, "company_key": d,
                          "date": str(year) if year else None,
                          "round_type": "seed" if seed.get("stage") == "seed" else None,
-                         "round_key": "listed:then" if gone else "listed:archived" if archived else "listed:now"})
+                         "round_key": "listed:then" if gone else "listed:archived" if archived
+                         else "listed:new" if entered else "listed:now"})
         print("  pages left out: " + (", ".join(f"{n} {why}" for why, n in dropped.items()) or "none"), flush=True)
+        print("  " + (", ".join(f"{n} {why}" for why, n in stats.items()) or "no new listings"), flush=True)
         return w.counts
