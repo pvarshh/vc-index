@@ -638,7 +638,8 @@ def _link_name_only(uf: UnionFind, companies: dict[str, dict], eras: dict[str, S
 _DOMAINISH = re.compile(r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}", re.I)
 
 
-def _link_moved(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span] | None = None) -> int:
+def _link_moved(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span] | None = None,
+                stats: Counter | None = None) -> int:
     """A site that forwards to another domain is the same company when the
     record holding that domain has the same name: notion.so -> notion.com,
     airnbnb.com -> airbnb.com, lyft.me -> lyft.com. A forward to a different
@@ -653,13 +654,24 @@ def _link_moved(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span]
         if d := (r.get("domain") or (r.get("ids") or {}).get("domain")):
             by_domain[d.lower()].add(n)
     names: dict[str, set[str]] = defaultdict(set)
+    founded: dict[str, set[int]] = defaultdict(set)
+    places: dict[str, set[str]] = defaultdict(set)
     for n, r in companies.items():
         nm = r.get("name") or ""
         if nm and not _DOMAINISH.fullmatch(nm.strip()) and len(k := name_key(nm)) >= 3:
             names[uf.find(n)].add(k)
+        if isinstance(r.get("founded"), int) and r["founded"] > 1900:
+            founded[uf.find(n)].add(r["founded"])
+        if r.get("country"):
+            places[uf.find(n)].add(r["country"])
+    serial = Counter((r.get("moved_to") or r.get("forwards_to") or "").lower() for r in companies.values()
+                     if r.get("moved_to") or r.get("forwards_to"))
+    renames = 0
     links = 0
     for n, r in companies.items():
-        to = (r.get("moved_to") or "").lower()
+        # a forward to a site that doesn't name the company is a sale or a rename:
+        # only a rename (below) joins it
+        to = (r.get("moved_to") or r.get("forwards_to") or "").lower()
         if not to:
             d = (r.get("domain") or "").lower()
             to = d.split(".", 1)[1] if d.count(".") >= 2 else ""
@@ -671,17 +683,37 @@ def _link_moved(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span]
             continue
         b = targets.pop()
         na, nb = names.get(a, set()), names.get(b, set())
+        if a == b or not na or not nb:
+            continue
         # every name on one side is on the other: a record that already mixes in
-        # a namesake (zoom.com, once ZOOM Technologies) joins nothing
-        if a == b or not na or not nb or not (na <= nb or nb <= na):
+        # a namesake (zoom.com, once ZOOM Technologies) joins nothing. Another name
+        # founded the same year, in the same country, is the company renamed
+        # (appboy.com to Braze, urbanclap.com to Urban Company), unless the target
+        # takes in other companies' sites too (a buyer)
+        fa, fb = founded.get(a, set()), founded.get(b, set())
+        renamed = (len(fa) == 1 and fa == fb and serial[to] < 3 and (r.get("moved_to") or r.get("forwards_to"))
+                   and not (places.get(a) and places.get(b) and not places[a] & places[b]))
+        # a site that doesn't name the company is as often its buyer's founded the
+        # same year (Truebil's spinny.com, ConvertMedia's taboola.com): there the
+        # names must share their start too (UrbanClap, Urban Company; Freshdesk,
+        # Freshworks)
+        if renamed and not r.get("moved_to"):
+            renamed = any(len(os.path.commonprefix([x, y])) >= 5 for x in na for y in nb)
+        same = na <= nb or nb <= na
+        if not (renamed or same and not r.get("forwards_to")):
             continue
         if _apart(spans.get(a), spans.get(b)):
             continue
         uf.union(a, b)
         root = uf.find(a)
         names[root] = names.pop(a, set()) | names.pop(b, set())
+        founded[root] = founded.pop(a, set()) | founded.pop(b, set())
+        places[root] = places.pop(a, set()) | places.pop(b, set())
         spans[root] = _join_span(spans.pop(a, None), spans.pop(b, None))
         links += 1
+        renames += not same
+    if stats is not None:
+        stats["company_links_renamed"] = renames
     return links
 
 
@@ -755,6 +787,46 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
                 links += 1
             break
     return links
+
+
+def _names_domain(name: str | None, d: str) -> bool:
+    """A record's name agrees with its domain's label: 'Dealer Dot Com' with
+    dealer.com, 'Notion' with notion.so; 'Krux' with salesforce.com doesn't."""
+    nk = name_key(name or "")
+    label = re.sub(r"[^a-z0-9]", "", d.split(".")[0].lower())
+    label = re.sub(r"^(get|try|use|go|join|hello|the)(?=[a-z0-9]{3})", "", label)
+    return bool(nk and label) and (nk in label or label in nk or nk[:4] == label[:4])
+
+
+_BUYER = re.compile(r"acquired by:?\s+([^,.;()]{2,40}?)(?=,|\.|;|\(| in \d| for | is |$)|\bM&A:\s*([^,;()]{2,40})", re.I)
+
+
+def page_buyers(sources: set[str]) -> dict[str, str]:
+    """Firm page record -> the buyer its page names ("Acquired by Salesforce",
+    "M&A: Blackberry")."""
+    out: dict[str, str] = {}
+    for s in sources:
+        for o in read_staging(s, "outcome"):
+            if o.get("status") == "acquired" and (m := _BUYER.search(o.get("detail") or "")):
+                out[_node(s, o["company_key"])] = (m.group(1) or m.group(2)).strip()
+    return out
+
+
+def borrowed_domains(companies: dict[str, dict], buyers: dict[str, str]) -> int:
+    """A firm page's record whose link now lands on its buyer's site carries the
+    buyer's domain (Accel's Krux on salesforce.com, Khosla's Cylance on
+    blackberry.com, GV's Cognosys on cohere.com): when the page names a buyer the
+    domain fits and the record's own name doesn't, the record keeps its name and
+    gives up the domain. Returns how many records did."""
+    out = 0
+    for n, buyer in buyers.items():
+        r = companies.get(n)
+        d = r and r.get("domain")
+        if d and _names_domain(buyer, d) and not _names_domain(r.get("name"), d):
+            ids = {k: v for k, v in (r.get("ids") or {}).items() if k != "domain"}
+            companies[n] = {**r, "domain": None, "ids": ids}
+            out += 1
+    return out
 
 
 def _priority(source: str) -> int:
@@ -1145,8 +1217,10 @@ def _first_exit(dated: list[dict], terminal: list[dict]) -> dict:
         return {**first, "status": "ipo"}
     undated = [o for o in terminal if not _when(o)]
     listed = [o for o in undated if o["status"] == "ipo"]
+    # a sale only fliar dates: an undated label elsewhere ("acquired" on a firm's
+    # page) doesn't say when, so it can't place the sale before the listing (Afterpay)
     fliar_only = first["status"] == "acquired" and first.get("source") == "fliar" and not any(
-        o["status"] == "acquired" and o.get("source") != "fliar" for o in terminal)
+        o["status"] == "acquired" and o.get("source") != "fliar" and _when(o) for o in terminal)
     if listed and (first["status"] == "closed" or detail.startswith("merger by") or fliar_only):
         return min(listed, key=lambda o: o.get("as_of") or "")
     # a closure Crunchbase's export marks with no date of its own says only that
@@ -1422,7 +1496,7 @@ def link_companies(companies: dict[str, dict], stats: Counter | None = None,
               if len({cuf.find(n) for _, n in m if cuf.find(n) in has_domain}) <= 1}
     stats["company_links_name"] = _link_unambiguous(cuf, groups)
     stats["company_links_name_only"] = _link_name_only(cuf, companies, eras)
-    stats["company_links_moved"] = _link_moved(cuf, companies, eras)
+    stats["company_links_moved"] = _link_moved(cuf, companies, eras, stats)
     stats["company_links_listed"] = _link_listed(cuf, companies, backed or set(), eras)
 
     return cuf
@@ -1467,6 +1541,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
         for r in read_staging(s, "company"):
             companies[_node(s, r["key"])] = _clean_domains(r)
     stats: Counter = Counter()
+    stats["company_domains_borrowed"] = borrowed_domains(
+        companies, page_buyers(firstseen.tracked_sources() & set(sources)))
     # venture-backed US listings, which join their company by name alone
     backed = {_node("ritter_ipo", o["company_key"]) for o in read_staging("ritter_ipo", "outcome")
               if re.match(r"U\.S\. IPO; (?:VC|growth-capital)-backed", o.get("detail") or "")} \

@@ -74,7 +74,9 @@ project collects itself:
   with a 25-second timeout. A placeholder, blank or error page on one address
   sends the check on to the others (https, http, with and without www): Emerald
   Logic's https shows a host's "Site not found" while http forwards to its new
-  name. A notice counts only when the company is its
+  name. A legal name marked as in liquidation, in any of several languages
+  ("PT Investree Radhika Jaya (Dalam Likuidasi)"), is a shutdown. A notice
+  counts only when the company is its
   subject ("Acme is shutting down", "We've been acquired"), not "attack
   patterns we shut down" or another company's news on the page; an
   acquisition notice wins over a shutdown notice ("Acme is joining Bigco; the
@@ -327,7 +329,13 @@ the main domain (bj.ganji.com, Ganji). A venture-backed US listing from Ritter's
 IPO list (a name and a ticker) joins the one company of that name, or the one
 with a site when the others place nowhere else; a name under six letters needs
 the company's start, before the listing, and no company lists twice years
-apart.
+apart. A forward to another name founded the same year, in the same country, is
+the company renamed and joins it (snowplowanalytics.com to snowplow.io); when
+the new site doesn't name the company, the two names must also share their
+first five letters (UrbanClap, Urban Company), since a buyer founded the same
+year is as likely. A firm page's record whose link now lands on the buyer its
+page names (Accel's Krux on salesforce.com) gives that domain up and keeps its
+name.
 
 **Outcomes.** A company's status is its earliest reported terminal event (IPO,
 acquisition, closure) across sources; otherwise an inferred "presumed closed"

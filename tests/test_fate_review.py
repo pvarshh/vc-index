@@ -73,6 +73,14 @@ class FirstExitTests(unittest.TestCase):
                 out("fliar", "acquired", date="2020-11-02", detail="acquisition by Movella (completed)")]
         self.assertEqual(resolve_status(outs)["status"], "acquired")
 
+    def test_an_undated_listing_beats_a_fliar_sale_beside_an_undated_label(self):
+        # Afterpay: listed on the ASX (Wikidata, undated); fliar dates the 2021 sale;
+        # a firm's page says "acquired" with no date
+        outs = [out("wikidata", "ipo", detail="listed on Australian Securities Exchange (P414)"),
+                out("fliar", "acquired", date="2021-08-09", detail="acquisition by Latitude Group (completed)"),
+                out("portfolios", "acquired", detail="a firm's portfolio page marks it acquired")]
+        self.assertEqual(resolve_status(outs)["status"], "ipo")
+
     def test_a_spac_merger_is_a_listing(self):
         outs = [out("fliar", "acquired", date="2020-11-25",
                     detail="merger by INSU Acquisition Corp II (completed)")]
@@ -411,3 +419,54 @@ class HiddenLabelTests(unittest.TestCase):
         got = companies(html, "https://fund.vc/portfolio", "fund.vc")
         self.assertEqual(got["foo.com"], "Foo")
         self.assertIn('"exit": "acquired"', got["bar.com"])
+
+
+class RenameAndBorrowedDomainTests(unittest.TestCase):
+    def test_a_forward_to_another_name_founded_the_same_year_is_a_rename(self):
+        from vcgraph.resolve import UnionFind, _link_moved
+        companies = {"cb\x1fappboy": {"name": "Appboy", "domain": "appboy.com", "moved_to": "braze.com",
+                                       "founded": 2011, "country": "USA", "source": "cb"},
+                     "wd\x1fbraze": {"name": "Braze", "domain": "braze.com", "founded": 2011, "country": "USA",
+                                     "source": "wd"},
+                     "cb\x1fkudi": {"name": "Prelert", "domain": "prelert.com", "moved_to": "elastic.co",
+                                    "founded": 2009, "source": "cb"},
+                     "wd\x1felastic": {"name": "Elastic", "domain": "elastic.co", "founded": 2012, "source": "wd"}}
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        _link_moved(uf, companies)
+        self.assertEqual(uf.find("cb\x1fappboy"), uf.find("wd\x1fbraze"))
+        self.assertNotEqual(uf.find("cb\x1fkudi"), uf.find("wd\x1felastic"))  # a sale, not a rename
+
+    def test_a_forward_to_a_site_not_naming_it_needs_a_shared_name_start(self):
+        from vcgraph.resolve import UnionFind, _link_moved
+        companies = {"cb\x1furbanclap": {"name": "UrbanClap", "domain": "urbanclap.com", "forwards_to": "urbancompany.com",
+                                          "founded": 2014, "country": "IND", "source": "cb"},
+                     "fl\x1furbanco": {"name": "UrbanCompany", "domain": "urbancompany.com", "founded": 2014,
+                                        "country": "IND", "source": "fl"},
+                     "cb\x1ftruebil": {"name": "Truebil", "domain": "truebil.com", "forwards_to": "spinny.com",
+                                        "founded": 2015, "country": "IND", "source": "cb"},
+                     "fl\x1fspinny": {"name": "Spinny", "domain": "spinny.com", "founded": 2015, "country": "IND",
+                                       "source": "fl"}}
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        _link_moved(uf, companies)
+        self.assertEqual(uf.find("cb\x1furbanclap"), uf.find("fl\x1furbanco"))
+        self.assertNotEqual(uf.find("cb\x1ftruebil"), uf.find("fl\x1fspinny"))  # Spinny bought Truebil
+
+    def test_a_firm_page_record_on_its_buyer_s_domain_gives_the_domain_up(self):
+        from vcgraph.resolve import borrowed_domains, _BUYER
+        for detail, buyer in (("Exits; Acquired By: Transcarent", "Transcarent"), ("M&A: Blackberry", "Blackberry"),
+                              ("Right Media was acquired by Yahoo in 2007.", "Yahoo"),
+                              ("NASDAQ: ARMO; Acquired by Eli Lilly, 2018", "Eli Lilly")):
+            m = _BUYER.search(detail)
+            self.assertEqual((m.group(1) or m.group(2)).strip(), buyer)
+        companies = {"accel\x1fkrux": {"name": "Krux", "domain": "salesforce.com", "ids": {"domain": "salesforce.com"},
+                                        "source": "accel"},
+                     "cb\x1fsalesforce": {"name": "Salesforce", "domain": "salesforce.com", "source": "cb"},
+                     "accel\x1fdealer": {"name": "Dealer Dot Com", "domain": "dealer.com", "source": "accel"}}
+        buyers = {"accel\x1fkrux": "Salesforce", "accel\x1fdealer": "Dealertrack"}
+        self.assertEqual(borrowed_domains(companies, buyers), 1)
+        self.assertIsNone(companies["accel\x1fkrux"]["domain"])
+        self.assertEqual(companies["accel\x1fdealer"]["domain"], "dealer.com")

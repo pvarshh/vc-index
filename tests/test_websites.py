@@ -205,3 +205,16 @@ class ParkingMarkupTests(unittest.TestCase):
                 'most relevant links on all topics related to example-startup.com"></head>'
                 '<body><script src="//parkingcrew.net/assets/js/tracker.js"></script></body></html>')
         self.assertEqual(run({HOME: (200, HOME, body)})["why"], "parked")
+
+
+class LiquidationTests(unittest.TestCase):
+    def test_a_legal_name_in_liquidation_is_a_shutdown(self):
+        body = ("<title>Investree</title><p>Pengumuman: PT Investree Radhika Jaya (Dalam Likuidasi) "
+                "menyampaikan informasi kepada seluruh pemberi dana.</p>" + "<p>Informasi lainnya.</p>" * 30)
+        r = run({HOME: (200, HOME, body)}, name="Investree")
+        self.assertEqual((r["v"], r["why"]), ("dead", "shutdown"))
+
+    def test_a_liquidation_service_is_alive(self):
+        body = ("<title>Example Startup | Asset recovery</title><p>We help creditors recover assets held "
+                "in liquidation proceedings.</p>" + "<p>Example Startup serves lenders.</p>" * 30)
+        self.assertEqual(run({HOME: (200, HOME, body)}, name="Example Startup")["v"], "alive")

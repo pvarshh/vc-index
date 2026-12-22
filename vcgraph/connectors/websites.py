@@ -129,6 +129,13 @@ _SHUTDOWN = re.compile(
     r"(has|have) closed (its|our) doors|sunset(ting|ted)? (of )?(our|the|this) (product|service|app|platform)|"
     r"we('ve| have) (made the (difficult|hard) decision|decided) to (close|shut|wind)|"
     r"(is|are) (being )?discontinued|(has|have) been discontinued)\b", re.I)
+# a company's legal name marked as being wound up, in any language: "PT Investree
+# Radhika Jaya (Dalam Likuidasi)", "Acme Ltd (in liquidation)", "Acme GmbH i.L."
+_LIQUIDATION = re.compile(
+    r"\((?:dalam likuidasi|in liquidation|in administration|en liquidation|in liquidazione|"
+    r"en liquidaci[oó]n|in liquidatie|em liquida[cç][aã]o|in insolvenz|under liquidation|in voluntary liquidation)\)|"
+    r"\b(?:ltd|limited|gmbh|plc|llc|inc|s\.a|b\.v|s\.r\.l|tbk)\.?,?\s+(?:in (?:voluntary )?liquidation|"
+    r"in administration|i\.\s?l\.)", re.I)
 _ACQUIRED = re.compile(
     r"(?i:\b((has|have) been acquired by|(was|were) acquired by|we('ve| have) been acquired|"
     r"(is|are) now (a )?part of|(is|are|has|have) join(ing|ed) forces with|now a part of)\b)"
@@ -425,6 +432,8 @@ def _page(r: dict, status: int, final: str, body: str, domain: str, name: str | 
     ph = _PLACEHOLDER.search(body[:30000]) if len(text) < 1500 else None
     if ph:
         return {**r, "v": "dead", "why": "placeholder", "ev": _quote(head, _PLACEHOLDER.search(head)) if _PLACEHOLDER.search(head) else ph.group(0)}
+    if lq := _LIQUIDATION.search(head):
+        return {**r, "v": "dead", "why": "shutdown", "ev": _quote(head, lq)}
     nt = _notice(head, domain, name)
     if nt and nt[0] == "shutdown":
         return {**r, "v": "dead", "why": "shutdown", "ev": _quote(head, nt[1])}
