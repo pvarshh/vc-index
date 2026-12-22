@@ -319,6 +319,16 @@ class ForwardTests(unittest.TestCase):
     def test_a_domain_no_record_names_says_nothing(self):
         self.assertEqual(self.run_({"c_s": ("Prelert", 2009)}, doms={}), {})
 
+    def test_google_and_apple_are_buyers_though_no_record_has_their_domain(self):
+        fwd = [("c_s", "looker.com", "google.com", "2026-12-10")]
+        self.assertIn("c_s", self.run_({"c_s": ("Looker", 2012)}, fwd=fwd, doms={}))
+
+    def test_a_parked_partner_page_or_no_page_is_no_buyer(self):
+        from vcgraph.connectors.websites import buyer_site
+        self.assertIsNone(buyer_site({"to": "google.com", "final": "http://partnerpage.google.com/i2rcorp.com"}))
+        self.assertIsNone(buyer_site({"to": "google.com", "final": ""}))
+        self.assertEqual(buyer_site({"to": "google.com", "final": "https://cloud.google.com/looker"}), "google.com")
+
     def test_a_forward_outranks_another_domain_gone_dead(self):
         outs = [out("dns_liveness", "presumed_closed", basis="inferred", as_of="2026-12-21"),
                 out("websites", "acquired", basis="inferred", as_of="2026-12-10",

@@ -87,6 +87,7 @@ _HOSTING_HOSTS = {"wix.com", "squarespace.com", "godaddy.com", "shopify.com", "m
 _NOT_BUYER_HOSTS = {"google.com", "www.google.com", "accounts.google.com", "sites.google.com",
                     "play.google.com", "docs.google.com", "drive.google.com", "forms.google.com",
                     "maps.google.com", "books.google.com", "groups.google.com", "chrome.google.com",
+                    "partnerpage.google.com", "patents.google.com",
                     "apps.apple.com", "itunes.apple.com", "podcasts.apple.com", "amazon.com",
                     "www.amazon.com", "smile.amazon.com", "apps.shopify.com", "www.etsy.com"}
 _NOT_BUYER_BASES = {"github.com", "gitlab.com", "bitbucket.org", "github.io", "gitbook.io", "notion.site",
@@ -805,6 +806,8 @@ def buyer_site(r: dict) -> str | None:
         return None
     if _PORTAL_SECTIONS.match(host) or _LANDING_PATH.search(parts.path or ""):
         return None
+    if to in ("google.com", "apple.com") and not host:
+        return None  # a big company's site, but no page we saw: no buyer to go by
     return to
 
 
@@ -828,7 +831,7 @@ def parse() -> dict[str, int]:
             rec = {"kind": "company", "key": d, "name": d, "domain": d, "ids": {"domain": d}}
             if v == "moved" and r.get("to") and r["to"] != d:
                 rec["moved_to"] = r["to"]  # the resolver joins it to a same-named company there
-            if v == "unrelated" and (to := buyer_site(r)):
+            if v == "unrelated" and d not in _NOT_BUYER_BASES and (to := buyer_site(r)):
                 # another name's site: the resolver decides whether that company
                 # bought this one (see resolve.forwards)
                 rec["forwards_to"], rec["checked"] = to, r["checked"]

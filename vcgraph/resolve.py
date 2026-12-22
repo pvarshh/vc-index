@@ -1419,6 +1419,11 @@ _GENERIC_TAILS = {"systems", "software", "health", "energy", "media", "group", "
                   "medical", "foods", "learning", "analytics", "biosciences", "bio", "labs", "works"}
 
 
+# listed buyers on hosts the matcher leaves out, so no record of ours has their
+# domain: Looker's site forwards to cloud.google.com, Chomp's to apple.com
+_SHARED_HOST_BUYERS = {"google.com", "apple.com"}
+
+
 def forwards(fwd: list[tuple[str, str, str, str]], dom_cids: dict[str, set[str]],
              co: dict[str, tuple[str, int | None]], rounds: dict[str, list[tuple[str, str | None]]],
              firm_doms: dict[str, set[str]], outs: dict[str, list[dict]]) -> dict[str, dict]:
@@ -1437,7 +1442,8 @@ def forwards(fwd: list[tuple[str, str, str, str]], dom_cids: dict[str, set[str]]
     company began (its new name: Learnerator became Albert, Sunshine Dazzle); a
     name that shares its start or end with the target's (Fuelpanda, FleetPanda);
     a unicorn list that still carries the company. A forward to a domain no
-    record of ours names says nothing either way."""
+    record of ours names says nothing either way, except Google's and Apple's,
+    which the matcher leaves out as shared hosts."""
     from .connectors.websites import _related
     found: dict[str, dict] = {}
     serial = Counter(to for _, _, to, _ in {(c, "", t, "") for c, _, t, _ in fwd})
@@ -1448,8 +1454,9 @@ def forwards(fwd: list[tuple[str, str, str, str]], dom_cids: dict[str, set[str]]
         if cid in found:
             continue
         cands = sorted(dom_cids.get(to, set()) - {cid})
+        big = to in _SHARED_HOST_BUYERS
         mine = outs.get(cid, [])
-        if not cands or any(o.get("source") == "websites" and o["status"] == "operating" and not _redirect(o)
+        if not (cands or big) or any(o.get("source") == "websites" and o["status"] == "operating" and not _redirect(o)
                             or o.get("source") == "cbinsights_unicorns" and o["status"] == "operating"
                             for o in mine):
             continue
@@ -1468,7 +1475,7 @@ def forwards(fwd: list[tuple[str, str, str, str]], dom_cids: dict[str, set[str]]
         began = founded or (min(years) if years else None)
         last = max(years + ([founded] if founded else []), default=None)
         renamed = False
-        known = serial[to] >= 3 or any(t in listed for t in cands)
+        known = big or serial[to] >= 3 or any(t in listed for t in cands)
         older = any((tf := co.get(t, (None, None))[1]) and began and tf < began - (0 if founded else 1)
                     for t in cands)
         if not (known or older):
