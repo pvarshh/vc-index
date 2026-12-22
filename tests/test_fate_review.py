@@ -48,6 +48,20 @@ class FirstExitTests(unittest.TestCase):
                     detail="merger by Panacea Acquisition (announced)")]
         self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "ipo")
 
+    def test_a_spac_announced_over_nine_months_back_or_trading_is_done(self):
+        from vcgraph.resolve import resolve_status, _SPAC
+        # Terra Innovatum: announced in April 2025, closed in October, never updated
+        outs = [out("fliar", "acquired", date="2025-04-25", as_of="2026-10-17",
+                    detail="merger by GSR III Acquisition Corp (announced)")]
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "ipo")
+        outs = [out("fliar", "acquired", date="2026-06-02", as_of="2026-10-17",
+                    detail="merger by SPACSphere Acquisition (announced)"),
+                out("sec_tickers", "ipo", detail="trades on Nasdaq")]
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "ipo")
+        # a merger corporation that isn't a blank check
+        self.assertIsNone(_SPAC.search("merger by Allied Merger Corporation (completed)"))
+        self.assertIsNotNone(_SPAC.search("merger by Merida Merger Corp I (completed)"))
+
     def test_a_numbered_blank_check_is_a_spac(self):
         from vcgraph.resolve import resolve_status
         outs = [out("fliar", "acquired", date="2022-03-17",
@@ -409,6 +423,42 @@ class ListedJoinTests(unittest.TestCase):
         self.assertNotEqual(uf.find("cb\x1fstubhub"), uf.find("ritter_ipo\x1f2025-09-17:stubhubholdings"))
         self.assertNotEqual(uf.find("sbir\x1fcbt"), uf.find("ritter_ipo\x1f1995-04-13:cbtgroup"))
 
+    def _run_active(self, companies, backed, eras, active):
+        from vcgraph.resolve import UnionFind, _link_listed
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        _link_listed(uf, companies, backed, eras, active)
+        return uf
+
+    def test_a_grantee_joins_only_when_its_grants_fall_near_the_listing(self):
+        ritter = "ritter_ipo\x1f1996-02-01:targetedgenetics"
+        other = "ritter_ipo\x1f1993-05-01:softwaretechnologies"
+        companies = {ritter: {"name": "Targeted Genetics", "founded": 1989, "source": "ritter_ipo"},
+                     "sbir\x1ftg": {"name": "TARGETED GENETICS CORP", "city": "Seattle", "source": "sbir"},
+                     other: {"name": "Software Technologies", "founded": 1989, "source": "ritter_ipo"},
+                     "sbir\x1fst": {"name": "SOFTWARE TECHNOLOGIES INC", "city": "Franklin", "source": "sbir"}}
+        active = {"sbir\x1ftg": "1994-07-01", "sbir\x1fst": "1986-03-01"}
+        uf = self._run_active(companies, {ritter, other}, {}, active)
+        self.assertEqual(uf.find("sbir\x1ftg"), uf.find(ritter))
+        self.assertNotEqual(uf.find("sbir\x1fst"), uf.find(other))
+
+    def test_a_listing_s_name_loses_only_its_legal_form_and_never_joins_by_one_word(self):
+        hbo = "ritter_ipo\x1f1981-06-01:hbocompany"
+        rev = "ritter_ipo\x1f2017-01-27:revgroup"
+        apogee = "ritter_ipo\x1f1990-01-01:apogee"
+        companies = {hbo: {"name": "HBO & Company", "source": "ritter_ipo"},
+                     "wd\x1fhbo": {"name": "HBO", "domain": "hbo.com", "source": "cb"},
+                     rev: {"name": "REV Group", "source": "ritter_ipo"},
+                     "cb\x1frev": {"name": "Rev", "domain": "rev.com", "source": "cb"},
+                     apogee: {"name": "Apogee", "source": "ritter_ipo"},
+                     "cb\x1fapogee": {"name": "Apogee", "domain": "apogee.example", "source": "cb"}}
+        eras = {"wd\x1fhbo": ("1972", None), "cb\x1frev": ("2010", None), "cb\x1fapogee": ("1985", None)}
+        uf = self._run_active(companies, {hbo, rev, apogee}, eras, {})
+        self.assertNotEqual(uf.find("wd\x1fhbo"), uf.find(hbo))
+        self.assertNotEqual(uf.find("cb\x1frev"), uf.find(rev))
+        self.assertNotEqual(uf.find("cb\x1fapogee"), uf.find(apogee))
+
 
 class HiddenLabelTests(unittest.TestCase):
     def test_a_hidden_exit_tag_is_not_read_and_a_misspelt_one_is(self):
@@ -478,3 +528,21 @@ class AfterExitTests(unittest.TestCase):
         self.assertTrue(_after_exit(2010, "2017-03-01"))   # Vivo into Amyris, after its listing
         self.assertFalse(_after_exit(2010, "2008-05-01"))
         self.assertFalse(_after_exit(2010, ""))            # a board seat or a page listing can't say
+
+
+class HiddenNameTests(unittest.TestCase):
+    def test_hidden_containers_keep_names_and_drop_only_exit_tags(self):
+        from vcgraph.connectors.portfolios import companies
+        html = ('<div class="modal" aria-hidden="true"><a href="https://alpha.com/">Alpha Robotics</a></div>'
+                '<div hidden id="S:1"><a href="https://beta.com/">Beta Labs</a></div>'
+                '<div class="hidden xl:flex"><a href="https://gamma.com/">Gamma Health</a></div>'
+                '<ul><li hidden><a href="https://delta.com/">Delta Bio<span>Acquired</span></a>'
+                '<li><a href="https://eps.com/">Epsilon Data<span>Acquired</span></a></ul>'
+                '<a href="https://zeta.com/"><span class="sr-only">Zeta Pay</span></a>')
+        got = companies(html, "https://fund.vc/portfolio", "fund.vc")
+        self.assertEqual(got["alpha.com"], "Alpha Robotics")
+        self.assertEqual(got["beta.com"], "Beta Labs")
+        self.assertEqual(got["gamma.com"], "Gamma Health")
+        self.assertTrue(got["delta.com"].startswith("Delta Bio") and "acquired" not in got["delta.com"])
+        self.assertIn('"exit": "acquired"', got["eps.com"])  # the unclosed hidden <li> ended at the next
+        self.assertEqual(got["zeta.com"], "Zeta Pay")

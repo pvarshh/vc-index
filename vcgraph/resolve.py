@@ -536,27 +536,34 @@ def _one_word(name: str, key: str, words: set[str] | None) -> bool:
 Span = tuple[str | None, str | None]  # (first sign of the company, its first exit or closure)
 
 
-def company_eras(sources: list[str], companies: dict[str, dict]) -> dict[str, Span]:
+def company_eras(sources: list[str], companies: dict[str, dict],
+                 active: dict[str, str] | None = None) -> dict[str, Span]:
     """Record -> when its company first shows (founding year, or its earliest
     dated early round: grants and later rounds also go to public companies) and
     when it ended (its earliest dated, reported exit or closure), from the
-    staged records."""
+    staged records. `active`, when given, gets each record's earliest dated
+    round, grant or event of any kind."""
     began: dict[str, str] = {n: f"{r['founded']:04d}" for n, r in companies.items()
                              if isinstance(r.get("founded"), int) and r["founded"] > 0}
     ended: dict[str, str] = {}
     for s in sources:
         for r in read_staging(s, "investment"):
             d = r.get("date") or ""
-            if d[:4].isdigit() and r.get("round_type") in EARLY_ROUNDS | {"series_a"} \
-                    and not (r.get("round_key") or "").startswith("listed:"):
-                n = _node(s, r["company_key"])
-                if n in companies and d < began.get(n, "9999"):
-                    began[n] = d
+            if not d[:4].isdigit() or (r.get("round_key") or "").startswith("listed:"):
+                continue
+            n = _node(s, r["company_key"])
+            if active is not None and n in companies and d < active.get(n, "9999"):
+                active[n] = d
+            if r.get("round_type") in EARLY_ROUNDS | {"series_a"} and n in companies and d < began.get(n, "9999"):
+                began[n] = d
         for o in read_staging(s, "outcome"):
             # an event's own date: a snapshot's ("closed" by Crunchbase's 2015
             # export) says only that it had happened by then
+            w = o.get("date") or ""
+            if active is not None and w[:4].isdigit() and (n := _node(s, o["company_key"])) in companies \
+                    and w < active.get(n, "9999"):
+                active[n] = w
             if o.get("status") in TERMINAL and o.get("basis") == "reported":
-                w = o.get("date") or ""
                 n = _node(s, o["company_key"])
                 if w[:4].isdigit() and n in companies and w < ended.get(n, "9999"):
                     ended[n] = w
@@ -730,16 +737,29 @@ def _listing_name(name: str) -> str:
     return name
 
 
+# what a listing's name may lose and still name the company: a legal form, not
+# "& Company" (HBO & Company was not HBO) or "Group" (REV Group is not Rev)
+_LEGAL_FORM = {"inc", "corp", "corporation", "co", "ltd", "limited", "llc", "plc", "nv", "sa", "the"}
+
+
 def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
-                 eras: dict[str, Span] | None = None) -> int:
-    """A venture-backed US listing (Ritter's: a name, often a ticker, no site, no
-    country) joins the record cluster of that name: the only one, or the only
-    one with a site of its own when the others place nowhere else (Uxin's IPO
-    and xin.com's Uxin, Firefly Aerospace's). Names of any length count, since
-    only startups' listings come in, but never a company of another era
-    (`_apart`: StubHub, bought by eBay in 2007, is not the StubHub Holdings
-    listed in 2025)."""
+                 eras: dict[str, Span] | None = None, active: dict[str, str] | None = None) -> int:
+    """A venture-backed US listing (Ritter's: a name, often a ticker, a founding
+    year, no site, no country) joins the record cluster of that name: the only
+    one, or the only one with a site of its own when the others place nowhere
+    else (Uxin's IPO and xin.com's Uxin, Firefly Aerospace's). Never a company of
+    another era (`_apart`: StubHub, bought by eBay in 2007, is not the StubHub
+    Holdings listed in 2025), never by one ordinary word (Apogee), and a cluster
+    with neither a site nor a start of its own (an SBIR grantee: a name and a
+    city) joins only when it shows up between two years before the listed
+    company's founding and three after its listing: a 1981 listing's Silicon
+    Systems is not an SSD maker with a 2004 round."""
+    words = _dictionary()
     spans = _spans(uf, eras or {})
+    seen: dict[str, str] = {}
+    for n, d in (active or {}).items():
+        r = uf.find(n)
+        seen[r] = min(d, seen.get(r, d))
     has_domain = {uf.find(n) for n, r in companies.items() if r.get("domain") and r["source"] != "wikidata"}
     by_key: dict[str, set[str]] = defaultdict(set)
     for n, r in companies.items():
@@ -755,8 +775,17 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
         if not r:
             continue
         me = uf.find(n)
-        for k in dict.fromkeys([name_key(r.get("name") or ""), name_key(_listing_name(r.get("name") or ""))]):
-            if len(k) < 3 or k not in by_key:
+        name = r.get("name") or ""
+        ipo = n.split("\x1f", 1)[-1][:4]
+        if not ipo.isdigit():
+            continue
+        founded = r["founded"] if isinstance(r.get("founded"), int) and r["founded"] > 1800 else None
+        for k in dict.fromkeys([name_key(name), name_key(_listing_name(name))]):
+            if len(k) < 3 or k not in by_key or _one_word(name, k, words):
+                continue
+            # a short key stands only for the whole name, less its legal form
+            rest = [w for w in re.findall(r"[a-z0-9]+", name.lower()) if w not in _LEGAL_FORM]
+            if len(k) < 6 and (len(rest) != 1 or name_key(rest[0]) != k):
                 continue
             roots = {uf.find(m) for m in by_key[k]} - {me}
             if not roots:
@@ -770,20 +799,28 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
                 roots = sited
             anchor = next(iter(roots))
             began = (spans.get(anchor) or (None, None))[0]
-            ipo = n.split("\x1f", 1)[-1][:4]
             # a short name must have a start we know, before the listing (CBT's
             # 1995 IPO is not an SBIR grantee's of 2010), and no company lists twice
             # years apart
-            short = len(k) < 6 and not (began and ipo.isdigit() and began[:4] <= ipo)
-            twice = any(abs(int(y) - int(ipo)) > 1 for y in listed.get(anchor, ()) if ipo.isdigit())
+            short = len(k) < 6 and not (began and began[:4] <= ipo)
+            twice = any(abs(int(y) - int(ipo)) > 1 for y in listed.get(anchor, ()))
+            # a company that began long before the listed one was founded is another
+            older = bool(began and founded and int(began[:4]) < founded - 2)
+            # with no start and no site, only its first sign can place it
+            first = seen.get(anchor, "")
+            unplaced = not began and anchor not in has_domain and not (
+                first[:4].isdigit() and (founded or int(ipo) - 15) - 2 <= int(first[:4]) <= int(ipo) + 3)
             # the listing shows the company was there that year at least
             mine = spans.get(me) or (None, None)
-            mine = (mine[0] or (n.split("\x1f", 1)[-1][:10] if ipo.isdigit() else None), mine[1])
-            if not short and not twice and not _apart(mine, spans.get(anchor)):
+            mine = (mine[0] or n.split("\x1f", 1)[-1][:10], mine[1])
+            if not (short or twice or older or unplaced or _apart(mine, spans.get(anchor))):
                 uf.union(me, anchor)
                 root = uf.find(me)
                 spans[root] = _join_span(spans.pop(me, None), spans.pop(anchor, None))
                 listed[root] = listed.pop(anchor, set()) | listed.pop(me, set()) | {ipo}
+                if anchor in has_domain or me in has_domain:
+                    has_domain.add(root)
+                seen[root] = min(filter(None, (seen.pop(anchor, ""), seen.pop(me, ""))), default="")
                 links += 1
             break
     return links
@@ -1172,21 +1209,22 @@ def unconfirmed_stake(o: dict, outs: list[dict]) -> bool:
 
 
 # a merger with a blank-check company: how the company listed, not a sale
-_SPAC = re.compile(r"^merger by [^()]*(?:\bacquisition\b|hedosophia|\bmerger (?:[ivx]+ )?corp|"
+_SPAC = re.compile(r"^merger by [^()]*(?:\bacquisition\b|hedosophia|\bmerger (?:[ivx]+ corp|corp(?:oration)?\.? (?:[ivx]+|\d)\b)|"
                    r"\b(?:ii|iii|iv|v|vi|\d)\s+holdings\b|\b(?:ii|iii|iv|vi)\b(?:\s+(?:corp|inc|ltd)\.?)?\s*(?:for|\())"
                    r"|special purpose acquisition|\bspac\b", re.I)
 
 
 def spac_pending(o: dict, outs: list[dict]) -> bool:
-    """A blank-check merger announced within 18 months of the record and not yet
+    """A blank-check merger announced within 9 months of the record and not yet
     seen completed: still pending (Mobilewalla's), and it may be called off. An
-    older one fliar never updated mostly closed (Nuvation Bio, DocGo, Allurion),
-    though some were called off (RealWear's, Linqto's)."""
+    older one fliar never updated mostly closed (Nuvation Bio, DocGo, Allurion,
+    Terra Innovatum), though some were called off (RealWear's, Linqto's). A
+    listing any source records completes it."""
     d = o.get("detail") or ""
     when, as_of = o.get("date") or "", (o.get("as_of") or "")[:7]
     return (o["status"] == "acquired" and "(announced)" in d and bool(_SPAC.search(d))
-            and len(when) >= 7 and len(as_of) == 7 and when[:7] >= _months_after(as_of, -18)
-            and not any(x["status"] == "acquired" and _SPAC.search(x.get("detail") or "")
+            and len(when) >= 7 and len(as_of) == 7 and when[:7] >= _months_after(as_of, -9)
+            and not any(x["status"] == "ipo" or x["status"] == "acquired" and _SPAC.search(x.get("detail") or "")
                         and "(announced)" not in (x.get("detail") or "") for x in outs))
 
 
@@ -1454,7 +1492,8 @@ def _plain_filer(members: list[tuple[str, str]], companies: dict[str, dict]) -> 
 
 
 def link_companies(companies: dict[str, dict], stats: Counter | None = None,
-                   eras: dict[str, Span] | None = None, backed: set[str] | None = None) -> UnionFind:
+                   eras: dict[str, Span] | None = None, backed: set[str] | None = None,
+                   active: dict[str, str] | None = None) -> UnionFind:
     """Every company-merging rule in order: shared ids (a domain passed on to a new
     company excepted), then name and country, then name alone."""
     stats = stats if stats is not None else Counter()
@@ -1497,7 +1536,7 @@ def link_companies(companies: dict[str, dict], stats: Counter | None = None,
     stats["company_links_name"] = _link_unambiguous(cuf, groups)
     stats["company_links_name_only"] = _link_name_only(cuf, companies, eras)
     stats["company_links_moved"] = _link_moved(cuf, companies, eras, stats)
-    stats["company_links_listed"] = _link_listed(cuf, companies, backed or set(), eras)
+    stats["company_links_listed"] = _link_listed(cuf, companies, backed or set(), eras, active)
 
     return cuf
 
@@ -1547,7 +1586,9 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     backed = {_node("ritter_ipo", o["company_key"]) for o in read_staging("ritter_ipo", "outcome")
               if re.match(r"U\.S\. IPO; (?:VC|growth-capital)-backed", o.get("detail") or "")} \
         if "ritter_ipo" in sources else set()
-    cuf = link_companies(companies, stats, company_eras(sources, companies), backed)
+    active: dict[str, str] = {}
+    eras = company_eras(sources, companies, active)
+    cuf = link_companies(companies, stats, eras, backed, active)
     clusters: dict[str, list[str]] = defaultdict(list)
     for n in companies:
         clusters[cuf.find(n)].append(n)

@@ -398,32 +398,51 @@ class _Links(HTMLParser):
         self._in_title = False
         self.heading = ""          # the latest section heading: "Acquired", "IPOs", ...
         self._h: list[str] | None = None
-        self._hidden: list[list] = []  # [tag, depth] of elements the page hides
+        self._stack: list[str] = []   # the elements open now
+        self._hidden: list[int] = []  # stack depths of the open elements the page hides
+        self._h_hidden = False
 
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+    # elements a new one of the same kind closes: <li>a<li>b
+    SELF_CLOSING = {"li", "p", "dt", "dd", "tr", "td", "th", "option"}
 
     @staticmethod
     def hides(a: dict) -> bool:
         """An element the page doesn't show: Webflow's w-condition-invisible
-        (The Mba Fund's 88 hidden "Acquired" tags), sr-only, display:none."""
+        (The Mba Fund's 88 hidden "Acquired" tags), display:none, a hidden class
+        with no breakpoint that shows it ("hidden xl:flex", "d-none d-md-block"
+        show on a wide screen), the hidden attribute (not on Next.js's streamed
+        "S:" blocks, which it moves into view). Text for screen readers
+        (aria-hidden's opposite, sr-only) is shown to someone."""
         cls = f" {a.get('class') or ''} "
-        return ("hidden" in a or (a.get("aria-hidden") or "").lower() == "true"
-                or re.search(r"\s(w-condition-invisible|sr-only|hidden|d-none|invisible)\s", cls) is not None
+        shown_wide = re.search(r"\s(?:sm|md|lg|xl|2xl):(?:block|flex|grid|inline|inline-block|inline-flex|table)\s|"
+                               r"\sd-(?:sm|md|lg|xl|xxl)-(?:block|flex|grid|inline|inline-block|inline-flex|table)\s", cls)
+        return ("w-condition-invisible" in cls
+                or "hidden" in a and not (a.get("id") or "").startswith("S:")
+                or re.search(r"\s(hidden|d-none|invisible)\s", cls) is not None and not shown_wide
                 or re.search(r"display\s*:\s*none", a.get("style") or "", re.I) is not None)
+
+    def _close(self, tag: str) -> None:
+        if tag in self._stack:
+            del self._stack[len(self._stack) - 1 - self._stack[::-1].index(tag):]
+            while self._hidden and self._hidden[-1] > len(self._stack):
+                self._hidden.pop()
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if tag not in self.VOID:
-            if self._hidden and self._hidden[-1][0] == tag:
-                self._hidden[-1][1] += 1
-            elif tag != "a" and self.hides(a):
-                self._hidden.append([tag, 1])
+            if tag in self.SELF_CLOSING and self._stack and self._stack[-1] == tag:
+                self._close(tag)
+            self._stack.append(tag)
+            if tag != "a" and self.hides(a):
+                self._hidden.append(len(self._stack))
         if tag in self.CHROME:
             self.open[tag] += 1
         elif tag == "title":
             self._in_title = True
         elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self._h = []
+            self._h_hidden = bool(self._hidden)
         elif tag == "a":
             self._flush()
             self.cur = {"href": a.get("href") or "", "text": [], "alt": a.get("aria-label") or a.get("title") or "",
@@ -432,23 +451,24 @@ class _Links(HTMLParser):
             self.cur["alt"] = a.get("alt") or a.get("title") or ""
 
     def handle_endtag(self, tag):
-        if self._hidden and self._hidden[-1][0] == tag:
-            self._hidden[-1][1] -= 1
-            if not self._hidden[-1][1]:
-                self._hidden.pop()
+        self._close(tag)
         if tag in self.CHROME and self.open[tag]:
             self.open[tag] -= 1
         elif tag == "title":
             self._in_title = False
         elif tag in ("h1", "h2", "h3", "h4", "h5", "h6") and self._h is not None:
-            if self.cur is None:  # a heading inside a card is the company's name, not a section
+            # a heading inside a card is the company's name, not a section; a
+            # hidden one (an inactive tab's) names no section on show
+            if self.cur is None and not self._h_hidden:
                 self.heading = " ".join(self._h)[:80]
             self._h = None
         elif tag == "a":
             self._flush()
 
     def handle_data(self, data):
-        if self._hidden:
+        # what a page hides is only an exit tag it doesn't apply: a hidden name
+        # (a modal's, a breakpoint's) is still the company's
+        if self._hidden and _EXIT_LABEL.search(data.strip()):
             return
         if self._h is not None and data.strip():
             self._h.append(data.strip())
