@@ -63,14 +63,18 @@ project collects itself:
   Global, Entrepreneurs First, Plug and Play) are left to those firms'
   connectors, whose data isn't redistributed.
 - **Our website check** (`websites`): we visit every company's domain. Dead
-  means the domain no longer resolves, is parked or for sale, shows only a
+  means the domain no longer resolves, is parked or for sale (a parking
+  service's page is known by its text or its markup), shows only a
   hosting placeholder or a Cloudflare "origin gone" page, offers the domain
   for sale in its title ("Bottlenose.com is for sale"), now sells gambling or
   the like under a title that doesn't name the company (clinkle.com: "Betting
-  Sites – Top-Rated Legal Online Betting Platforms"; a games or betting
-  company's own casino pages are its business), says it shut down, or
+  Sites – Top-Rated Legal Online Betting Platforms"; a social casino's own
+  free-play pages are its business), says it shut down, or
   no server answers at all (bare domain and www) on two attempts, the second
-  with a 25-second timeout. A notice counts only when the company is its
+  with a 25-second timeout. A placeholder, blank or error page on one address
+  sends the check on to the others (https, http, with and without www): Emerald
+  Logic's https shows a host's "Site not found" while http forwards to its new
+  name. A notice counts only when the company is its
   subject ("Acme is shutting down", "We've been acquired"), not "attack
   patterns we shut down" or another company's news on the page; an
   acquisition notice wins over a shutdown notice ("Acme is joining Bigco; the

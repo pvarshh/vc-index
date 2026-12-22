@@ -182,3 +182,26 @@ class DnsParseTests(unittest.TestCase):
         from vcgraph import dnscheck
         cname = b"\x04live\x07example\x03net\x00"
         self.assertEqual(dnscheck.parse(self._reply([(5, cname), (1, bytes([93, 184, 216, 34]))])), (0, 1))
+
+
+class OtherAddressTests(unittest.TestCase):
+    def test_a_dead_https_page_gives_way_to_http_forwarding_to_a_new_name(self):
+        body = "<title>Site not found &middot; GitHub Pages</title>"
+        moved = "<title>Liquid Biosciences</title>" + "<p>Formerly Emerald Logic.</p>" * 30
+        r = run({HOME: (404, HOME, body),
+                 "http://example-startup.com/": (200, "https://liquidbiosciences.com/", moved)},
+                name="Example Startup")
+        self.assertEqual((r["v"], r.get("to")), ("moved", "liquidbiosciences.com"))
+
+    def test_a_dead_answer_everywhere_stays_dead(self):
+        body = "<title>Site not found &middot; GitHub Pages</title>"
+        r = run({HOME: (404, HOME, body), "http://example-startup.com/": (404, HOME, body)})
+        self.assertIn(r["v"], ("dead", "unreachable"))
+
+
+class ParkingMarkupTests(unittest.TestCase):
+    def test_a_parkingcrew_page_titled_with_the_domain_is_parked(self):
+        body = ('<html><head><title>example-startup.com</title><meta name="description" content="See the '
+                'most relevant links on all topics related to example-startup.com"></head>'
+                '<body><script src="//parkingcrew.net/assets/js/tracker.js"></script></body></html>')
+        self.assertEqual(run({HOME: (200, HOME, body)})["why"], "parked")

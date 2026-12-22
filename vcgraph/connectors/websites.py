@@ -100,6 +100,10 @@ _PARKED = re.compile(
     r"the domain [\w.-]+ is for sale|this domain is parked|parked free|this web ?page (was generated|is parked)|"
     r"this domain has expired|domain (has|is) expired|registered at namecheap|future home of something quite cool|"
     r"hugedomains|sedoparking|domain is pending renewal|reserved domain)", re.I)
+# a parking service's page, known by its markup: ParkingCrew's meta text, its
+# and Bodis's scripts (Boot Finance's lapsed domain, titled only with the domain)
+_PARKED_MARKUP = re.compile(r"most relevant links on all topics related to|parkingcrew\.net|"
+                            r"\bbodis\.com|parklogic\.com|domainparking", re.I)
 # phrases a real site can also use ("Inquire now", "make an offer"): they count
 # only on a near-empty page or in the title
 _PARKED_WEAK = re.compile(
@@ -345,22 +349,39 @@ def check(domain: str, name: str | None = None) -> dict:
     home = f"https://{domain}/" if bare == "ok" else f"https://www.{domain}/"
     if not _robots_ok(domain if bare == "ok" else "www." + domain):
         return {**r, "v": "unknown", "why": "robots"}
-    status, final, body = 0, home, ""
     tries = (home, f"http://{domain}/") if bare == "ok" else (home, f"http://www.{domain}/")
     if bare == "ok" and www == "ok":  # many sites answer only on www, the bare name resolving to nothing
-        tries += (f"https://www.{domain}/",)
+        tries += (f"https://www.{domain}/", f"http://www.{domain}/")
     lookup_failed = False
+    first = None
     for url in tries:
         status, final, body = _get(url)
         if status == -1:
-            lookup_failed, status = True, 0
+            lookup_failed = True
             continue
-        if status:
-            break
-    if not status:
-        if lookup_failed:
-            return {**r, "v": "unknown", "why": "dnserror", "ev": "our resolver failed to look the name up"}
-        return {**r, "v": "unreachable", "why": "no answer", "ev": "nothing answered on http or https"}
+        if not status:
+            continue
+        v = _page(dict(r), status, final, body, domain, name)
+        # a dead answer on one address isn't the site's last word: Emerald Logic's
+        # https shows a host's "Site not found" while http forwards to its new name
+        if v["v"] not in ("dead", "unreachable") or not _retry(v.get("why") or ""):
+            return v
+        first = first or v
+    if first:
+        return first
+    if lookup_failed:
+        return {**r, "v": "unknown", "why": "dnserror", "ev": "our resolver failed to look the name up"}
+    return {**r, "v": "unreachable", "why": "no answer", "ev": "nothing answered on http or https"}
+
+
+def _retry(why: str) -> bool:
+    """A dead answer worth asking the site's other addresses about: a host's
+    placeholder, a blank page or an error, not a parked or squatted domain."""
+    return why in ("placeholder", "empty") or why.startswith("http ")
+
+
+def _page(r: dict, status: int, final: str, body: str, domain: str, name: str | None) -> dict:
+    """The verdict on one address's answer."""
     # one hop of meta-refresh or script redirect, common on parked and moved domains
     m = re.search(r"""http-equiv=["']?refresh["']?[^>]*url=([^"'>\s]+)|window\.location(?:\.href)?\s*=\s*["']([^"']+)""",
                   body[:20000], re.I)
@@ -393,6 +414,8 @@ def check(domain: str, name: str | None = None) -> dict:
     pm = _PARKED.search(head) or _PARKED_WEAK.search(title) or (len(text) < 1500 and _PARKED_WEAK.search(head))
     if pm:
         return {**r, "v": "dead", "why": "parked", "ev": _quote(head, pm)}
+    if len(text) < 1500 and (mk := _PARKED_MARKUP.search(body[:30000])):
+        return {**r, "v": "dead", "why": "parked", "ev": f"a domain-parking service's page ({mk.group(0)})"}
     if host != home_base and (host in _HOSTING_HOSTS or host in _REGISTRARS or host in _SOCIAL or host in _FRAMES):
         return {**r, "v": "dead", "why": "placeholder", "ev": f"redirects to {host}"}
     if _CF_GONE.search(title):
