@@ -18,6 +18,15 @@ HOME = "https://example-startup.com/"
 
 
 class VerdictTests(unittest.TestCase):
+    def test_an_error_page_is_no_live_site(self):
+        body = "<html><head><title>{}</title></head><body>" + "Example Startup builds things. " * 20 + "</body></html>"
+        r = run({HOME: (402, HOME, body.format("Payment required"))}, name="Example Startup")
+        self.assertEqual((r["v"], r["why"]), ("dead", "placeholder"))  # an unpaid host's page
+        r = run({HOME: (400, HOME, body.format("Example Startup"))}, name="Example Startup")
+        self.assertEqual((r["v"], r["why"]), ("unknown", "error"))
+        r = run({HOME: (200, HOME, body.format("Deployment Paused"))}, name="Example Startup")
+        self.assertEqual((r["v"], r["why"]), ("dead", "placeholder"))
+
     def test_domain_that_no_longer_resolves_is_dead(self):
         self.assertEqual(run({}, dns="gone")["why"], "dns")
 

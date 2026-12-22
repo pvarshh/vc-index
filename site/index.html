@@ -345,7 +345,7 @@ const NA=new Set(['USA','CAN']),EU=new Set('GBR DEU FRA ESP ITA NLD SWE CHE IRL 
 const regOf=c=>!c?'row':NA.has(c)?'na':EU.has(c)?'eu':AP.has(c)?'ap':'row';
 const FAMILIES=[['Our own checks',['websites','dns_liveness','portfolios','sec_acquisitions']],['Regulatory filings',['sec_form_d','sec_adv','sbir']],['Open datasets',['crunchbase2015','crunchbase2013','fliar','techeu','wikidata','yc','cbinsights_unicorns','india_trakin','ritter_ipo']],['Compiled by hand',['curated']]];
 const KNOWN=new Set(FAMILIES.flatMap(f=>f[1]));
-const VERDICT={dead:'dead',alive:'alive',moved:'redirected',acquired:'acquired',repurposed:'reused by someone else',unrelated:'redirects to an unrelated site',unknown:'no verdict'};
+const VERDICT={dead:'dead',mail:'down but still taking mail',alive:'alive',moved:'redirected',acquired:'acquired',repurposed:'reused by someone else',unrelated:'redirects to an unrelated site',unknown:'no verdict'};
 const IDNAME={domain:'Web domain',sec_cik:'SEC filer number',crunchbase:'Crunchbase',ticker:'Stock ticker',wikidata:'Wikidata',sec_crd:'SEC adviser number',yc:'YC',lei:'LEI',permid:'PermID',uk_companies_house:'UK Companies House'};
 const METRICS={
   ratio:{t:'Failure ratio',s:"Failed ÷ expected, pulled toward 1.0 for small portfolios. 1.0 is the peer average.",v:f=>M(f)[2],show:v=>v.toFixed(2),ref:1},
@@ -565,7 +565,7 @@ function renderMethod(){const m=D.meta,t=m.totals,cm=Object.entries(((st.period=
   $('#method-body').innerHTML=`
   <div class="mblk"><h3 class="serif">Worked example</h3><p class="card-s">Expected: the failure rate of all deals at the same stage, in the same year and country, added up over the firm's companies.</p>
     <div class="card" style="margin-top:12px"><div class="scroll"><table><thead><tr><th>Firm</th><th class="n">Companies</th><th class="n">Failed</th><th class="n">Expected</th><th class="n">Failed ÷ expected</th><th class="n">Failure ratio</th><th class="n">90% interval</th></tr></thead><tbody>${work.map(wrow).join('')}</tbody></table></div></div></div>
-  <div class="mblk"><h3 class="serif">Website verdicts</h3><p class="card-s">${w.checked?`${fmt(w.checked)} sites checked: ${['dead','alive','moved','acquired','repurposed','unknown'].filter(k=>w.verdicts[k]).map(k=>`${fmt(w.verdicts[k])} ${VERDICT[k]}`).join(', ')}. Real examples:`:''}</p>
+  <div class="mblk"><h3 class="serif">Website verdicts</h3><p class="card-s">${w.checked?`${fmt(w.checked)} sites checked: ${['dead','mail','alive','moved','acquired','repurposed','unknown'].filter(k=>w.verdicts[k]).map(k=>`${fmt(w.verdicts[k])} ${VERDICT[k]}`).join(', ')}. Real examples:`:''}</p>
     <div class="gallery">${gallery()}</div></div>
   <div class="mblk"><h3 class="serif">Rules</h3><dl class="facts">${facts.map(([a,b])=>`<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl></div>`;
   $('#foot').textContent=`Built ${longDate(m.built_at)} from ${fmt(t.investments)} investments, ${fmt(t.firms)} investors and ${fmt(t.companies)} companies. Includes the Crunchbase December 2015 export (CC BY-NC 4.0) and Wikidata (CC0). Code, data and corrections at github.com/pvarshh/vc-index. Not investment advice.`}

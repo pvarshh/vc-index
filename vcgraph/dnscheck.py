@@ -117,6 +117,74 @@ def _one(host: str, server: str) -> str:
     return "ok" if b[0] == 0 and b[1] else "gone"
 
 
+_MX = 15
+# where a registrar or parking service points a domain's mail when nobody set
+# any up, or a service long shut (Postini's psmtp.com): no one reads it
+_NO_MAILBOX = ("registrar-servers.com", "above.com", "sedoparking.com", "parkingcrew.net", "bodis.com",
+               "secureserver.net", "mail.gandi.net", "psmtp.com", "parklogic.com", "dan.com", "afternic.com")
+
+
+def _name(data: bytes, i: int) -> str:
+    """A domain name at offset i, following compression pointers."""
+    out, seen = [], 0
+    while seen < 64:
+        n = data[i]
+        if n == 0:
+            break
+        if n & 0xC0 == 0xC0:
+            i = struct.unpack(">H", data[i:i + 2])[0] & 0x3FFF
+            seen += 1
+            continue
+        out.append(data[i + 1:i + 1 + n].decode("ascii", "replace"))
+        i += 1 + n
+    return ".".join(out).lower()
+
+
+def _exchanges(data: bytes) -> tuple[int, list[str]]:
+    """(rcode, mail exchange hosts) from an MX answer; '' for a null MX ('.')."""
+    flags, qd, an = struct.unpack(">HHH", data[2:8])
+    i = 12
+    for _ in range(qd):
+        i = _skip_name(data, i) + 4
+    hosts = []
+    for _ in range(an):
+        i = _skip_name(data, i)
+        rtype, _cls, _ttl, rdlen = struct.unpack(">HHIH", data[i:i + 10])
+        if rtype == _MX:
+            hosts.append(_name(data, i + 12))
+        i += 10 + rdlen
+    return flags & 0xF, hosts
+
+
+def mail(host: str, timeout: float = 2.5, tries: int = 3) -> str:
+    """"yes" when the domain's mail goes to a mailbox someone runs (Google's,
+    Microsoft's, its own server), "no" when it has none (no MX, a null MX, or only
+    a registrar's or parking service's default), "error" when no resolver answered."""
+    try:
+        tid, pkt = _packet(host, _MX)
+    except UnicodeError:
+        return "error"
+    for server in nameservers():
+        for _ in range(tries):
+            try:
+                with _GATE, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.settimeout(timeout)
+                    s.connect((server, 53))
+                    s.send(pkt)
+                    while True:
+                        data = s.recv(4096)
+                        if len(data) >= 12 and struct.unpack(">H", data[:2])[0] == tid:
+                            break
+                rcode, hosts = _exchanges(data)
+            except (OSError, IndexError, struct.error):
+                continue
+            if rcode not in (0, 3):
+                continue
+            real = [h for h in hosts if h and not any(h == b or h.endswith("." + b) for b in _NO_MAILBOX)]
+            return "yes" if rcode == 0 and real else "no"
+    return "error"
+
+
 def status(host: str) -> str:
     """"ok", "gone" (no such name, or no address, per two resolvers) or "error"."""
     try:

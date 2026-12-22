@@ -135,6 +135,9 @@ def open_view(db: sqlite3.Connection):
                 status[cid] = None
                 continue
             best = resolve_status(o)
+            if best is None:  # nothing recent enough to say
+                status[cid] = None
+                continue
             rep = resolve_status([x for x in o if x["basis"] == "reported"])
             status[cid] = dict(status=best["status"], basis=best["basis"], source=best["source"],
                                date=best.get("date"), reported=rep["status"] if rep else None)
@@ -192,7 +195,7 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
             co_index[cid] = len(co_rows)
             co_rows.append([c["name"], c["country"], c["category"],
                             int(c["total"]) if c["total"] else None,
-                            s.get("status", "operating"), s.get("basis"), s.get("source"),
+                            s.get("status"), s.get("basis"), s.get("source"),
                             c["domain"], (s.get("date") or "")[:4] or None,
                             s.get("reported"), checked.get(cid, (None, None))[0],
                             checked.get(cid, (None, None))[1]])
@@ -401,16 +404,17 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
               (("firms", "firm"), ("companies", "company"), ("investments", "investment"),
                ("outcomes", "outcome"), ("funds", "fund"))}
     totals["countries"] = db.execute("SELECT COUNT(DISTINCT country) FROM firm WHERE country IS NOT NULL").fetchone()[0]
-    status_counts = dict(db.execute("SELECT status, COUNT(*) FROM company_status GROUP BY 1"))
+    status_counts = dict(db.execute("SELECT status, COUNT(*) FROM company_status WHERE status IS NOT NULL GROUP BY 1"))
     # outside identifiers the graph translates between, e.g. a domain to a SEC filer number
     ids = dict(db.execute("SELECT scheme, COUNT(*) FROM (SELECT scheme FROM company_ref UNION ALL "
                           "SELECT scheme FROM firm_ref) WHERE scheme IS NOT NULL GROUP BY 1 ORDER BY 2 DESC"))
     web_raw = ROOT / "data" / "raw" / "websites" / "results.json"
     web = json.loads(web_raw.read_text()) if web_raw.exists() else {}
     if web:  # the stored results judged under today's rules, as the websites connector's parse does
-        from vcgraph.connectors.websites import judge
+        from vcgraph.connectors.websites import judge, mail_only
         dom_name = {c["domain"]: c["name"] for c in company.values() if c.get("domain")}
         web = {d: judge(d, r, dom_name.get(d)) for d, r in web.items()}
+        web = {d: {**r, "v": "mail"} if mail_only(r) else r for d, r in web.items()}
     web_counts = Counter(r.get("v") for r in web.values())
     web_why = Counter(r.get("why") for r in web.values() if r.get("v") == "dead")
     web_dates = sorted({r.get("checked") for r in web.values() if r.get("checked")})

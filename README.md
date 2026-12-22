@@ -112,7 +112,17 @@ project collects itself:
   bots, whose robots.txt asks AI agents to stay out, that serve only an error or
   a blank page (bot walls do both), or that no longer mention the company
   (flagged as repurposed; renames look the same). A company with a live site on
-  any of its domains is alive, whatever an older record says.
+  any of its domains is alive, whatever an older record says. An error page is
+  no live site: a host's 402 or 423 (unpaid, locked) is a hosting placeholder,
+  any other 4xx no verdict.
+  A dead site on a domain whose mail still goes to a mailbox is no death
+  either: the domain's MX records point somewhere other than a registrar's or
+  parking service's default or a service long shut (Postini). In a
+  hand-checked sample, 15 of 20 such companies had been sold, renamed or were
+  still running (stemcentrx.com, AbbVie's since 2016; cobham.com, after Advent
+  took Cobham private). It costs some real deaths: Forward's and uBiome's
+  domains still take mail. The page counts these sites apart, as down but still
+  taking mail; a shutdown notice on the site still counts.
   "No longer resolves" is decided by `vcgraph/dnscheck.py`, which asks DNS
   servers directly and needs an explicit NXDOMAIN (or no address at all) from
   the configured resolver and from a second one. The operating system's
@@ -376,7 +386,11 @@ name.
 
 **Outcomes.** A company's status is its earliest reported terminal event (IPO,
 acquisition, closure) across sources; otherwise an inferred "presumed closed"
-unless a later source shows it alive; otherwise its latest "operating" record.
+unless a later source shows it alive; otherwise "operating" if a record read in
+the last five years, or a round dated in them, shows it running. With nothing
+that recent the status is unknown: in a hand-checked sample, 12 of 15 companies
+only Crunchbase's 2013 and 2015 exports called operating had since been sold or
+had shut.
 Where the dates can't say which came first:
 - A year-only date is no earlier than a full one in that year, and there an
   exit outranks a closure ("2013" against Apple's 2013-11-24 purchase of

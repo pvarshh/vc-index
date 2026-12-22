@@ -131,7 +131,9 @@ _PLACEHOLDER = re.compile(
     r"<title>it works!|index of /|default web site page|web server's default page|"
     r"parked domain name on hostinger|this site (does not exist|is no longer available)|"
     r"project not found|the site you were looking for couldn't be found|unknown domain|web site not found|"
-    r"site not configured|hosted by one\.com|webhosting made simple|default (server|parking) page)", re.I)
+    r"site not configured|hosted by one\.com|webhosting made simple|default (server|parking) page|"
+    r"deployment (paused|unavailable)|please renew your subscription|this store is unavailable|"
+    r"this site is currently unavailable|website firewall - not configured)", re.I)
 _SHUTDOWN = re.compile(
     r"\b(we('re| are| have)? (shutting|shut|winding) down|(has|have) (shut|wound) down|"
     r"(is|are) (shutting|winding) down|ceased (operations|trading)|(has|have) ceased (operations|trading)|"
@@ -493,6 +495,10 @@ def _page(r: dict, status: int, final: str, body: str, domain: str, name: str | 
         return {**r, "v": "unreachable", "why": f"http {status}", "ev": f"the homepage is gone (error {status})"}
     if not title and len(text) < 30 and "<script" not in body.lower():
         return {**r, "v": "unreachable", "why": "empty", "ev": "the homepage is blank"}
+    if status in (402, 423):  # the host has suspended the site: unpaid, or locked
+        return {**r, "v": "dead", "why": "placeholder", "ev": f"the host has suspended the site (error {status}): {title}"[:300]}
+    if 400 <= status < 500:  # an error page is no live site, whatever it says
+        return {**r, "v": "unknown", "why": "error", "ev": f"http {status}: {title}"[:300]}
     if name and len(text) > 200 and not _mentions(body, title, text, domain, name):
         return {**r, "v": "repurposed", "ev": f"the site no longer mentions {name}; it now reads: {title or text[:100]}"[:300]}
     return {**r, "v": "alive", "status": status, "title": title[:120]}
@@ -657,7 +663,35 @@ def fetch(refresh: bool = False, max_age: int | None = None, budget: int | None 
                 results[d] = res
             save_json(_RESULTS, results)
             print(f"  quiet look {start + len(batch)}/{len(down)}", flush=True)
+    check_mail(results)
+    save_json(_RESULTS, results)
     print(f"  {dict(__import__('collections').Counter(r['v'] for r in results.values()))}", flush=True)
+
+
+# deaths a domain's working mail calls into doubt: in a hand-checked sample, 15 of
+# 20 such companies had been bought, renamed or were still running (Stem CentRx,
+# AbbVie's; Hybrigenics, listed), against 5 of 24 whose domain takes no mail
+_MAIL_VETO = {"unreachable", "placeholder", "parked", "squatted", "dns"}
+_MAIL_MAX_AGE = 30
+
+
+def mail_only(r: dict) -> bool:
+    """A dead site on a domain whose mail still goes to a mailbox: no death."""
+    return r.get("v") == "dead" and r.get("why") in _MAIL_VETO and r.get("mail") == "yes"
+
+
+def check_mail(results: dict[str, dict]) -> None:
+    """Ask DNS where each dead site's domain takes its mail (dnscheck.mail), at most
+    monthly; an unanswered question is asked again next time."""
+    today = time.strftime("%Y-%m-%d")
+    cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - _MAIL_MAX_AGE * 86400))
+    todo = [d for d, r in results.items() if r.get("v") == "dead" and r.get("why") in _MAIL_VETO
+            and (r.get("mail_checked") or "") < cutoff]
+    print(f"  mail of {len(todo)} dead sites' domains", flush=True)
+    with ThreadPoolExecutor(48) as pool:
+        for d, m in zip(todo, pool.map(dnscheck.mail, todo)):
+            if m != "error":
+                results[d]["mail"], results[d]["mail_checked"] = m, today
 
 
 def _down_since(prev: dict | None) -> str | None:
@@ -838,6 +872,8 @@ def parse() -> dict[str, int]:
             w.write(rec)
             if v in ("repurposed", "unrelated"):
                 continue  # a site that no longer names the company is often a rename or merger: no verdict here
+            if mail_only(r):
+                continue  # the site is gone but the domain's mail still runs: a sale or a rename as often as a death
             if v == "dead":
                 own_words = r.get("why") == "shutdown"
                 w.write({"kind": "outcome", "company_key": d,

@@ -831,6 +831,9 @@ def release_copy(dest: Path, src: Path | None = None) -> None:
             gone_status += [cid for cid in part if cid not in outs]
             for cid, o in outs.items():
                 best = resolve_status(o)
+                if best is None:  # nothing recent enough to say
+                    rows.append((cid, None, None, None, None, None, None))
+                    continue
                 rep = resolve_status([x for x in o if x["basis"] == "reported"])
                 rows.append((cid, best["status"], best["basis"], best["as_of"], best.get("date"),
                              best["source"], rep["status"] if rep else None))

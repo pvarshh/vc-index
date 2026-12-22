@@ -83,6 +83,16 @@ class WebsiteCheckTests(Patched):
             websites.parse()
         self.assertEqual({r.get("key") or r.get("company_key") for r in Writer.last.recs}, {"open.com"})
 
+    def test_a_dead_site_whose_domain_takes_mail_is_no_death(self):
+        tmp = Path(tempfile.mkdtemp()) / "results.json"
+        tmp.write_text(json.dumps({
+            "open.com": {"v": "dead", "why": "unreachable", "checked": "2026-12-01", "ev": "", "mail": "yes"},
+            "shared.com": {"v": "dead", "why": "parked", "checked": "2026-12-01", "ev": "", "mail": "no"}}))
+        with mock.patch.object(websites, "_RESULTS", tmp), mock.patch.object(websites, "StagingWriter", Writer), \
+                mock.patch.object(websites, "judge", lambda d, r, n: r):
+            websites.parse()
+        self.assertEqual({r.get("company_key") for r in Writer.last.recs if r["kind"] == "outcome"}, {"shared.com"})
+
     def test_quotes_lose_contact_details(self):
         self.assertNotIn("426", websites.scrub("Main Line: +1 [973] 426.9229 | write to jo@acme.com"))
         self.assertNotIn("jo@", websites.scrub("write to jo@acme.com"))
@@ -102,6 +112,25 @@ class DnsCheckTests(Patched):
                 mock.patch.object(dns_liveness, "StagingWriter", Writer):
             dns_liveness.parse()
         self.assertEqual({r.get("key") or r.get("company_key") for r in Writer.last.recs}, {"open.com"})
+
+    def test_a_name_with_no_address_but_working_mail_is_no_death(self):
+        tmp = Path(tempfile.mkdtemp()) / "results.json"
+        tmp.write_text(json.dumps({"open.com": {"status": "gone", "checked": "2026-12-01", "mail": "yes"},
+                                   "shared.com": {"status": "gone", "checked": "2026-12-01", "mail": "no"}}))
+        with mock.patch.object(dns_liveness, "_RESULTS", tmp), \
+                mock.patch.object(dns_liveness, "StagingWriter", Writer):
+            dns_liveness.parse()
+        self.assertEqual({r.get("company_key") for r in Writer.last.recs if r["kind"] == "outcome"}, {"shared.com"})
+
+    def test_mail_exchanges_are_read_from_the_answer(self):
+        import struct
+        from vcgraph import dnscheck
+        q = b"\x04acme\x03com\x00" + struct.pack(">HH", 15, 1)
+        rr = lambda rdata: b"\xc0\x0c" + struct.pack(">HHIH", 15, 1, 300, len(rdata)) + rdata
+        google = struct.pack(">H", 1) + b"\x05aspmx\x01l\x06google\xc0\x11"  # ...com via a pointer
+        null = struct.pack(">H", 0) + b"\x00"
+        msg = struct.pack(">HHHHHH", 7, 0x8180, 1, 2, 0, 0) + q + rr(google) + rr(null)
+        self.assertEqual(dnscheck._exchanges(msg), (0, ["aspmx.l.google.com", ""]))
 
 
 class PortfolioSeedTests(Patched):

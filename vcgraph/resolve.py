@@ -1369,6 +1369,9 @@ def _first_exit(dated: list[dict], terminal: list[dict]) -> dict:
     return first
 
 
+_SEEN_SINCE = str(int(time.strftime("%Y")) - 5)  # the oldest year that still shows a company running
+
+
 def resolve_status(outs: list[dict], alive_after: str | None = None,
                    listings: frozenset[str] | set[str] | None = None) -> dict | None:
     """Pick one status for a company from all its outcome records.
@@ -1382,10 +1385,14 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
       closure notice (a site that says "we have shut down" after an acquisition).
     - Otherwise a presumed death (our website check, the DNS check) stands unless
       a live site on any of its domains, or later evidence that isn't a firm's own
-      listing, says otherwise. A redirect is no verdict either way."""
+      listing, says otherwise. A redirect is no verdict either way.
+    - Operating only on evidence from the last five years (a record read then, or
+      a dated round); older, no status."""
+    # a merger with a SPAC announced lately is no exit yet, but the company was running then
+    pending = [{**o, "status": "operating", "as_of": o.get("date") or o["as_of"]} for o in outs if spac_pending(o, outs)]
     outs = [o for o in outs if not (o["status"] in ("closed", "acquired") and superseded(o, outs, alive_after))
             and not unconfirmed_stake(o, outs) and not before_start(o, alive_after)
-            and not spac_pending(o, outs)]
+            and not spac_pending(o, outs)] + pending
     if not outs:
         return None
     terminal = [o for o in outs if o["status"] in TERMINAL and o["basis"] == "reported"]
@@ -1409,7 +1416,11 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
         if inf["as_of"] >= latest_op:
             return inf
     if operating:
-        return max(operating, key=lambda o: o["as_of"])
+        last = max(operating, key=lambda o: o["as_of"])
+        # a company last seen running in a decade-old snapshot is unknown now: in a
+        # hand-checked sample, 12 of 15 that only Crunchbase 2013/2015 called
+        # operating had been sold or had gone
+        return last if max(last["as_of"] or "", alive_after or "")[:4] >= _SEEN_SINCE else None
     return max(outs, key=lambda o: o["as_of"])
 
 

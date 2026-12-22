@@ -113,7 +113,7 @@ FIELD_DOCS = {
         "sources": "the sources that record the company",
     },
     "status": {
-        "status": "operating, acquired, ipo, closed, presumed_closed or unknown",
+        "status": "operating, acquired, ipo, closed, presumed_closed or unknown (nothing from the last five years shows it running)",
         "basis": "reported (a filing, registry or notice says so) or inferred (a dead website, years "
                  "without filings)",
         "as_of": "when the evidence was read", "date": "when it happened, where the source says",

@@ -86,7 +86,19 @@ def fetch(refresh: bool = False) -> None:
     with ThreadPoolExecutor(_WORKERS) as pool:
         for d, st in zip(gone, pool.map(_check, gone)):
             results[d] = {"status": st, "checked": today, "rechecked": today, "v2": True, "v3": True}
+    check_mail(results)
     _RESULTS.write_text(json.dumps(results, sort_keys=True))
+
+
+def check_mail(results: dict[str, dict]) -> None:
+    """Where each gone domain takes its mail: a name with no address but working mail
+    (Cobham's, after Advent took it private) belongs to someone still."""
+    today = time.strftime("%Y-%m-%d")
+    todo = [d for d, r in results.items() if r["status"] == "gone" and r.get("mail_checked") != r["checked"]]
+    with ThreadPoolExecutor(_WORKERS) as pool:
+        for d, m in zip(todo, pool.map(dnscheck.mail, todo)):
+            if m != "error":
+                results[d]["mail"], results[d]["mail_checked"] = m, results[d]["checked"] or today
 
 
 def parse() -> dict[str, int]:
@@ -94,8 +106,8 @@ def parse() -> dict[str, int]:
     known = _domains() if results else set()
     with StagingWriter(SOURCE) as w:
         for d, r in sorted(results.items()):
-            if r["status"] != "gone" or d not in known:
-                continue  # alive, or no source we may pass on gives this domain now
+            if r["status"] != "gone" or d not in known or r.get("mail") == "yes":
+                continue  # alive, no source we may pass on gives it now, or its mail still runs
             w.write({"kind": "company", "key": d, "name": d, "domain": d, "ids": {"domain": d}})
             w.write({"kind": "outcome", "company_key": d, "status": "presumed_closed",
                      "as_of": r["checked"], "basis": "inferred",

@@ -34,6 +34,15 @@ class FirstExitTests(unittest.TestCase):
                 out("crunchbase2015", "acquired", as_of="2015-12-04", date="2013-11-24")]
         self.assertEqual(resolve_status(outs)["status"], "acquired")
 
+    def test_operating_needs_evidence_from_the_last_five_years(self):
+        from vcgraph.resolve import resolve_status, _SEEN_SINCE
+        old = [out("crunchbase2015", "operating", as_of="2015-12-04")]
+        self.assertIsNone(resolve_status(old, listings=frozenset()))
+        recent = old + [out("sec_form_d", "operating", as_of=f"{_SEEN_SINCE}-03-01")]
+        self.assertEqual(resolve_status(recent, listings=frozenset())["source"], "sec_form_d")
+        self.assertEqual(resolve_status(old + [out("crunchbase2015", "closed", as_of="2015-12-04")],
+                                        listings=frozenset())["status"], "closed")  # a death still stands
+
     def test_a_spac_merger_announced_lately_is_no_exit_yet(self):
         from vcgraph.resolve import resolve_status
         outs = [out("fliar", "acquired", date="2026-06-02", as_of="2026-10-17",
