@@ -10,7 +10,21 @@ from unittest import mock
 
 from vcgraph.resolve import UnionFind, _apart, _link_moved, resolve_status, sign_of_life
 
-from test_missing_facts import _Cls, _t, out
+
+def out(source, status, basis="reported", as_of="2026-12-10", date=None, detail=None):
+    return {"source": source, "status": status, "basis": basis, "as_of": as_of, "date": date, "detail": detail}
+
+
+class _Cls:
+    def is_human(self, f):
+        return False
+
+    def firm_type(self, f, hints=frozenset()):
+        return None
+
+
+def _t(y):
+    return {"t": f"+{y}-01-01T00:00:00Z", "pr": "9"}
 
 
 class FirstExitTests(unittest.TestCase):
