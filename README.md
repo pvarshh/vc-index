@@ -73,8 +73,20 @@ project collects itself:
   acquisition notice wins over a shutdown notice ("Acme is joining Bigco; the
   app winds down"). A redirect counts as moved (alive under a new address)
   only when the new site carries the company's name; one to a domain reseller
-  or registrar, a spam site, a social profile or a form or file host is dead,
-  and one to an unrelated company's site gives no verdict. Each result keeps
+  or registrar, a spam site, a social profile or a form or file host is dead.
+  One to another company's site, when that company is in the graph, counts as
+  an acquisition by it (inferred; prelert.com forwards to elastic.co,
+  cloudpassage.com to fidelissecurity.com) if the buyer is listed, older than
+  the company, or the target of three or more such forwards (Redwire, High
+  Street Insurance). A new name looks the same, so a forward is no sale when
+  the target was founded the same year or after the company's last round, raised
+  from the same firms after the company began, or shares the first or last five
+  letters of the name (Kudi to nomba.com, Mint Labs to qmenta.com, Fuelpanda to
+  fleetpanda.com). Search pages, app stores, code hosts, store listings and
+  hosted pages are never buyers. A forward to a domain no record names gives no
+  verdict. In a sample of 50 such acquisitions, about 43 were right; the rest
+  were renames the rules missed and domains a big company bought (gild.com to
+  Gilead). Each result keeps
   the final URL, the redirect target and a quote of any notice, and the parse
   judges them under the current rules, so a rule change applies without
   visiting the sites again. Results stored before redirect pages were tested

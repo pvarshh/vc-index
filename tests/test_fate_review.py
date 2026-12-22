@@ -169,5 +169,94 @@ class WikidataListingTests(unittest.TestCase):
         self.assertIn("later closed", o["detail"])
 
 
+class ForwardTests(unittest.TestCase):
+    """A company's site forwarding to another company's: bought, or renamed."""
+
+    def run_(self, co, rounds=None, outs=None, fwd=None, firm_doms=None, doms=None):
+        from vcgraph.resolve import forwards
+        fwd = fwd or [("c_s", "prelert.com", "elastic.co", "2026-12-10")]
+        doms = doms or {"elastic.co": {"c_t"}, "prelert.com": {"c_s"}}
+        return forwards(fwd, doms, co, rounds or {}, firm_doms or {}, outs or {})
+
+    def test_an_older_company_s_site_is_its_buyer(self):
+        got = self.run_({"c_s": ("Prelert", 2009), "c_t": ("Elastic", 2005)})
+        self.assertEqual(got["c_s"]["status"], "acquired")
+        self.assertEqual(got["c_s"]["basis"], "inferred")
+        self.assertIn("forwards to elastic.co", got["c_s"]["detail"])
+
+    def test_a_listed_buyer_need_not_be_older(self):
+        outs = {"c_t": [out("ritter_ipo", "ipo", date="2018-10-05")]}
+        self.assertIn("c_s", self.run_({"c_s": ("Prelert", 2009), "c_t": ("Elastic", 2012)}, outs=outs))
+
+    def test_a_younger_unlisted_target_is_a_new_name(self):
+        # Kudi became Nomba; Sunshine became Dazzle
+        self.assertEqual(self.run_({"c_s": ("Kudi", 2016), "c_t": ("Nomba", 2018)}), {})
+
+    def test_the_same_founding_year_is_the_same_company(self):
+        self.assertEqual(self.run_({"c_s": ("Mint Labs", 2013), "c_t": ("Qmenta", 2013)}), {})
+
+    def test_three_companies_forwarding_to_one_make_it_a_buyer(self):
+        fwd = [(f"c_{i}", f"s{i}.com", "rdw.com", "2026-12-10") for i in range(3)]
+        co = {f"c_{i}": (f"Space{i} Systems", 2012) for i in range(3)} | {"c_t": ("Redwire", 2020)}
+        got = self.run_(co, fwd=fwd, doms={"rdw.com": {"c_t"}})
+        self.assertEqual(set(got), {"c_0", "c_1", "c_2"})
+
+    def test_shared_backers_after_it_began_mean_a_rename(self):
+        rounds = {"c_s": [("f_usv", "2014-01-01")], "c_t": [("f_usv", "2019-01-01")]}
+        self.assertEqual(self.run_({"c_s": ("Nova Labs", 2013), "c_t": ("Helium", 2010)}, rounds=rounds), {})
+
+    def test_an_old_buyer_s_early_backers_are_no_rename(self):
+        # Sequoia backed Google in 1999 and a 2010 startup Google bought
+        rounds = {"c_s": [("f_seq", "2011-01-01")], "c_t": [("f_seq", "1999-06-07")]}
+        self.assertIn("c_s", self.run_({"c_s": ("DocVerse", 2007), "c_t": ("Google", 1998)}, rounds=rounds))
+
+    def test_its_investor_s_site_is_no_buyer(self):
+        rounds = {"c_s": [("f_lab", None)]}
+        self.assertEqual(self.run_({"c_s": ("Prelert", 2009), "c_t": ("Idealab", 1996)}, rounds=rounds,
+                                   firm_doms={"f_lab": {"elastic.co"}}), {})
+
+    def test_a_live_site_of_its_own_says_it_still_runs(self):
+        outs = {"c_s": [out("websites", "operating", basis="inferred", detail="website check: site is live")]}
+        self.assertEqual(self.run_({"c_s": ("Prelert", 2009), "c_t": ("Elastic", 2005)}, outs=outs), {})
+
+    def test_a_longer_form_of_its_name_is_a_new_home(self):
+        fwd = [("c_s", "fuelpanda.com", "fleetpanda.com", "2026-12-10")]
+        self.assertEqual(self.run_({"c_s": ("Fuelpanda", 2019), "c_t": ("FleetPanda", 2010)}, fwd=fwd,
+                                   doms={"fleetpanda.com": {"c_t"}}), {})
+
+    def test_a_domain_no_record_names_says_nothing(self):
+        self.assertEqual(self.run_({"c_s": ("Prelert", 2009)}, doms={}), {})
+
+    def test_a_forward_outranks_another_domain_gone_dead(self):
+        outs = [out("dns_liveness", "presumed_closed", basis="inferred", as_of="2026-12-21"),
+                out("websites", "acquired", basis="inferred", as_of="2026-12-10",
+                    detail="website check: a.com forwards to b.com")]
+        self.assertEqual(resolve_status(outs)["status"], "acquired")
+
+    def test_search_pages_app_stores_and_code_hosts_are_no_buyers(self):
+        from vcgraph.connectors.websites import buyer_site
+        self.assertIsNone(buyer_site({"to": "google.com", "final": "https://www.google.com/"}))
+        self.assertIsNone(buyer_site({"to": "github.com", "final": "https://github.com/acme"}))
+        self.assertIsNone(buyer_site({"to": "amazon.com", "final": "https://www.amazon.com/b?tag=x"}))
+        self.assertEqual(buyer_site({"to": "google.com", "final": "https://cloud.google.com/looker"}), "google.com")
+
+
+class WikidataOwnerRenameTests(unittest.TestCase):
+    def test_a_company_renamed_after_its_buyer_was_bought(self):
+        from vcgraph.connectors.wikidata import _outcome
+        f = {"P571": [_t(2010)], "founder_human": [{"v": "Q5a"}],
+             "P127": [{"v": "Q95", "t": "+2014-01-01T00:00:00Z", "pr": "9"}]}
+        facts = {"Q95": {"P571": [_t(1998)], "founder_human": [{"v": "Q5b"}]}}
+        o, why = _outcome("Q1", f, facts, _Cls(), "2026-12-21", {"Q1": "Google DeepMind", "Q95": "Google"}, None)
+        self.assertEqual((o["status"], o["date"]), ("acquired", "2014"))
+
+    def test_a_group_s_own_unit_is_not(self):
+        from vcgraph.connectors.wikidata import _outcome
+        f = {"P571": [_t(2008)], "P127": [{"v": "Q9", "t": "+2008-06-01T00:00:00Z", "pr": "11"}]}
+        facts = {"Q9": {"P571": [_t(1926)]}}
+        o, why = _outcome("Q1", f, facts, _Cls(), "2026-12-21", {"Q1": "Bajaj Finserv", "Q9": "Bajaj"}, None)
+        self.assertIsNone(o)
+
+
 if __name__ == "__main__":
     unittest.main()

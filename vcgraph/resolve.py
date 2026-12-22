@@ -21,6 +21,7 @@ import functools
 import hashlib
 import re
 import json
+import os
 import sqlite3
 import time
 import unicodedata
@@ -1074,7 +1075,8 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
     site_live = any(o.get("source") == "websites" and not _redirect(o) for o in operating)
     inferred = [o for o in outs if o["basis"] == "inferred" and o["status"] != "operating"]
     if inferred and not site_live:
-        inf = max(inferred, key=lambda o: o["as_of"])
+        # a site forwarding to its buyer says more than another domain gone dead
+        inf = max(inferred, key=lambda o: (o["status"] == "acquired", o["as_of"]))
         latest_op = max((o["as_of"] for o in operating
                          if o.get("source") not in listings and o.get("source") != "websites"), default="")
         if inf["as_of"] >= latest_op:
@@ -1082,6 +1084,89 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
     if operating:
         return max(operating, key=lambda o: o["as_of"])
     return max(outs, key=lambda o: o["as_of"])
+
+
+_GENERIC_TAILS = {"systems", "software", "health", "energy", "media", "group", "games", "network",
+                  "networks", "solutions", "technologies", "technology", "therapeutics", "sciences",
+                  "robotics", "security", "capital", "partners", "studios", "digital", "mobile", "pharma",
+                  "medical", "foods", "learning", "analytics", "biosciences", "bio", "labs", "works"}
+
+
+def forwards(fwd: list[tuple[str, str, str, str]], dom_cids: dict[str, set[str]],
+             co: dict[str, tuple[str, int | None]], rounds: dict[str, list[tuple[str, str | None]]],
+             firm_doms: dict[str, set[str]], outs: dict[str, list[dict]]) -> dict[str, dict]:
+    """Companies whose website now forwards to another company's site: bought by
+    it (looker.com to Google Cloud, prelert.com to Elastic, cloudpassage.com to
+    Fidelis). fwd: (company id, its domain, the domain it forwards to, date
+    checked); co: company id -> (name, founded); rounds: company id -> [(firm id,
+    date)]; firm_doms: firm id -> its site's domains.
+
+    The buyer must be listed, older than the company, or the forwarding target
+    of three or more companies (a serial buyer): a new name is often a younger
+    record or one founded the same year (Kudi became Nomba, Mint Labs QMENTA).
+    Not a sale: a site of its own still live on another domain; a target that is
+    one of its own investors (a studio's site); a target that only began after
+    the company's last round, or that raised from the same firms after the
+    company began (its new name: Learnerator became Albert, Sunshine Dazzle); a
+    name that shares its start or end with the target's (Fuelpanda, FleetPanda);
+    a unicorn list that still carries the company. A forward to a domain no
+    record of ours names says nothing either way."""
+    from .connectors.websites import _related
+    found: dict[str, dict] = {}
+    serial = Counter(to for _, _, to, _ in {(c, "", t, "") for c, _, t, _ in fwd})
+    listed = {cid for cid, os_ in outs.items()
+              if any(o["status"] == "ipo" and o["basis"] == "reported" or o.get("source") == "sec_tickers"
+                     for o in os_)}
+    for cid, d, to, checked in sorted(fwd):
+        if cid in found:
+            continue
+        cands = sorted(dom_cids.get(to, set()) - {cid})
+        mine = outs.get(cid, [])
+        if not cands or any(o.get("source") == "websites" and o["status"] == "operating" and not _redirect(o)
+                            or o.get("source") == "cbinsights_unicorns" and o["status"] == "operating"
+                            for o in mine):
+            continue
+        name, founded = co.get(cid, (None, None))
+        label = to.split(".")[0]
+        # a new home under a longer or shorter form of the name (Floreotech, floreovr.com)
+        nk, lk = name_key(name or ""), name_key(label)
+        tail = os.path.commonprefix([nk[::-1], lk[::-1]])[::-1]
+        if _related(d, name, to) or len(os.path.commonprefix([nk, lk])) >= 5 \
+                or len(tail) >= 5 and tail not in _GENERIC_TAILS:
+            continue
+        backers = {f for f, _ in rounds.get(cid, ())}
+        if any(to in firm_doms.get(f, ()) for f in backers):
+            continue
+        years = [int(dt[:4]) for _, dt in rounds.get(cid, ()) if dt and dt[:4].isdigit()]
+        began = founded or (min(years) if years else None)
+        last = max(years + ([founded] if founded else []), default=None)
+        renamed = False
+        known = serial[to] >= 3 or any(t in listed for t in cands)
+        older = any((tf := co.get(t, (None, None))[1]) and began and tf < began - (0 if founded else 1)
+                    for t in cands)
+        if not (known or older):
+            continue
+        for t in cands:
+            t_founded = co.get(t, (None, None))[1]
+            if t_founded and last and t_founded > last and not known:
+                renamed = True  # a serial or listed buyer can be younger (Redwire, 2020)
+            if t_founded and founded and t_founded == founded and t not in listed:
+                renamed = True  # the same founding year: one company (Drillinginfo, Enverus)
+            for f, dt in rounds.get(t, ()):
+                if f not in backers:
+                    continue
+                if dt and dt[:4].isdigit():
+                    renamed |= not began or int(dt[:4]) >= began
+                else:  # undated: an older company's backer from before this one began
+                    renamed |= not t_founded or not began or t_founded >= began
+        if renamed:
+            continue
+        # the domain only: a buyer's name in the graph may come from a source we
+        # don't pass on
+        found[cid] = {"status": "acquired", "basis": "inferred", "as_of": checked, "date": None,
+                      "source": "websites", "url": f"https://{d}/",
+                      "detail": f"website check: {d} forwards to {to}, another company's site"}
+    return found
 
 
 def _status_row(cid: str, outs: list[dict], alive: str | None) -> tuple:
@@ -1266,6 +1351,7 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     company_id: dict[str, str] = {}
     company_rows, company_open, release_drop = [], [], []
     company_refs = []
+    fwd: list[tuple[str, str, str, str]] = []
     co_fields = ("name", "domain", "country", "city", "category", "founded", "funding_total_usd")
 
     def company_row(cid: str, recs: list[dict]) -> tuple:
@@ -1286,6 +1372,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
         for n in nodes:
             company_id[n] = cid
             r = companies[n]
+            if r.get("forwards_to"):
+                fwd.append((cid, r["key"], r["forwards_to"], r.get("checked") or ""))
             company_refs.append((cid, r["source"], r["key"], None, None))
             for sch, v in (r.get("ids") or {}).items():
                 company_refs.append((cid, r["source"], r["key"], sch, str(v)))
@@ -1405,6 +1493,24 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             per_company[cid].append(o)
             outcome_rows.append((cid, s, o["status"], o["basis"], o["as_of"], o["date"],
                                  o["detail"], o["url"]))
+    dom_cids: dict[str, set[str]] = defaultdict(set)
+    for cid, _, _, sch, v in company_refs:
+        if sch == "domain":
+            dom_cids[v].add(cid)
+    rounds: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
+    for fid, cid, s, d, *_rest in investments:
+        # a page's listing names a backer but its date is only when we saw it
+        rounds[cid].append((fid, None if (_rest[3] or "").startswith("listed:") else d))
+    firm_doms: dict[str, set[str]] = defaultdict(set)
+    for row in firm_rows:
+        if row[5] and (fd := domain(row[5])):
+            firm_doms[row[0]].add(fd)
+    co = {row[0]: (row[1], row[6]) for row in company_rows}
+    for cid, o in forwards(fwd, dom_cids, co, rounds, firm_doms, per_company).items():
+        per_company[cid].append(o)
+        outcome_rows.append((cid, o["source"], o["status"], o["basis"], o["as_of"], None, o["detail"], o["url"]))
+        stats["status_forwarded_to_buyer"] += 1
+    del dom_cids, rounds
     status_rows, status_open = [], []
     for cid, outs in per_company.items():
         acts = activity.get(cid, [])

@@ -80,6 +80,20 @@ _HOSTING_HOSTS = {"wix.com", "squarespace.com", "godaddy.com", "shopify.com", "m
                   "hostinger.com", "bluehost.com", "wordpress.com", "framer.com", "notion.so",
                   "linktr.ee", "about.me", "angel.co", "wellfound.com", "linkedin.com",
                   "facebook.com", "instagram.com", "twitter.com", "x.com", "medium.com"}
+# where a site can send visitors without anyone having bought the company: a
+# search page, an app store, a code host, a store listing, a hosted page, an
+# affiliate that collects expired domains
+_NOT_BUYER_HOSTS = {"google.com", "www.google.com", "accounts.google.com", "sites.google.com",
+                    "play.google.com", "docs.google.com", "drive.google.com", "forms.google.com",
+                    "maps.google.com", "books.google.com", "groups.google.com", "chrome.google.com",
+                    "apps.apple.com", "itunes.apple.com", "podcasts.apple.com", "amazon.com",
+                    "www.amazon.com", "smile.amazon.com", "apps.shopify.com", "www.etsy.com"}
+_NOT_BUYER_BASES = {"github.com", "gitlab.com", "bitbucket.org", "github.io", "gitbook.io", "notion.site",
+                    "super.site", "substack.com", "wixsite.com", "square.site", "business.site",
+                    "vercel.app", "netlify.app", "herokuapp.com", "framer.website", "ghost.io",
+                    "tumblr.com", "blogspot.com", "hs-sites.com", "mailchi.mp", "crunchbase.com",
+                    "producthunt.com", "f6s.com", "gust.com", "kickstarter.com", "indiegogo.com",
+                    "calendly.com", "aviasales.ru", "bit.ly", "linktr.ee"}
 # phrases only a parked or for-sale domain shows
 _PARKED = re.compile(
     r"(this domain (name )?(is|may be) for sale|buy (this|the) domain|domain (name )?(is )?for sale|"
@@ -604,6 +618,16 @@ def judge(d: str, r: dict, name: str | None) -> dict:
     return r
 
 
+def buyer_site(r: dict) -> str | None:
+    """The domain a stranger's redirect leads to, when it could be a buyer's
+    site: not a search page, app store, code host, store listing or hosted page."""
+    host = (urllib.parse.urlsplit(r.get("final") or "").hostname or "").lower()
+    to = r.get("to")
+    if not to or host in _NOT_BUYER_HOSTS or to in _NOT_BUYER_BASES or to in _HOSTING_HOSTS:
+        return None
+    return to
+
+
 def scrub(text: str) -> str:
     """A quote from a site, without the email addresses and phone numbers in it:
     the graph is shared, and they say nothing about the company's fate."""
@@ -619,14 +643,18 @@ def parse() -> dict[str, int]:
                 continue  # checked once, but no source we may pass on gives this domain now
             r = judge(d, r, names.get(d))
             v = r.get("v")
-            if v not in ("dead", "acquired", "moved", "alive", "repurposed"):
+            if v not in ("dead", "acquired", "moved", "alive", "repurposed", "unrelated"):
                 continue
             rec = {"kind": "company", "key": d, "name": d, "domain": d, "ids": {"domain": d}}
             if v == "moved" and r.get("to") and r["to"] != d:
                 rec["moved_to"] = r["to"]  # the resolver joins it to a same-named company there
+            if v == "unrelated" and (to := buyer_site(r)):
+                # another name's site: the resolver decides whether that company
+                # bought this one (see resolve.forwards)
+                rec["forwards_to"], rec["checked"] = to, r["checked"]
             w.write(rec)
-            if v == "repurposed":
-                continue  # a site that no longer names the company is often a rename or merger: no verdict
+            if v in ("repurposed", "unrelated"):
+                continue  # a site that no longer names the company is often a rename or merger: no verdict here
             if v == "dead":
                 own_words = r.get("why") == "shutdown"
                 w.write({"kind": "outcome", "company_key": d,

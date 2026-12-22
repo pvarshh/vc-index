@@ -17,8 +17,11 @@ endpoint as fallback), cached as gzipped CSV under ``data/raw/wikidata/``:
    or into liquidation (P793), merged into another company (P7888), changed
    hands (P127 / P749 with a start date, or without one when a person founded
    the company and the owner is older; P793 takeover), or are listed on a
-   stock exchange (P414). One outcome per company: closed > acquired > ipo,
-   with conservative rules (see ``_outcome``). ``as_of`` is the fetch date.
+   stock exchange (P414). A product another organization makes is left out
+   (Gmail), unless it has a Crunchbase ID and an owner from a dated start:
+   Wikidata keeps some startups as their app (Trello, Shazam, Ele.me). One
+   outcome per company, the first exit, with conservative rules (see
+   ``_outcome``). ``as_of`` is the fetch date.
 
 License: CC0 1.0 (Wikidata).
 """
@@ -902,7 +905,10 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
               after the company's founding (or, undated, of a company a person
               founded, by an owner older than it), held by an organization that
               existed before then, is not a government, a person, the
-              company's own legal entity, or (without a >= 50% share) a
+              company's own legal entity (a name one starts with the other's,
+              unless an older owner took over a company people founded two or
+              more years after its start and renamed it: Google DeepMind), or
+              (without a >= 50% share) a
               financial investor or one of several co-owners.
     ipo:      listed on a stock exchange (P414) or an IPO event. It comes before
               a closure, and before an acquisition unless the acquisition's
@@ -989,8 +995,14 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
         if start and t_inc and _year(t_inc) >= _year(start):
             continue  # holding company created for a restructuring (Alphabet/Google)
         tk, nk = name_key(tlabel(tq)), name_key(name)
-        if tk and nk and (tk.startswith(nk) or nk.startswith(tk)):
-            continue  # the same business's own legal entity
+        # the same business's own legal entity; but a company people founded that an
+        # older owner took over years later and renamed after itself was bought
+        # (Google DeepMind, founded 2010, Google's since 2014)
+        renamed = bool(start and f.get("founder_human") and _inception(tf)
+                       and _year(_inception(tf)) < _year(inception) and _year(start) >= _year(inception) + 2
+                       and not founders & {x.get("v") for x in tf.get("founder_human", ())})
+        if tk and nk and (tk.startswith(nk) or nk.startswith(tk)) and not renamed:
+            continue
         share = _share(s.get("x"))
         if share is not None and share < 0.5:
             continue
@@ -1109,7 +1121,12 @@ def parse() -> dict[str, int]:
         if kind is None:
             stats["outcome_seed_not_company"] += 1
             continue
-        if kind == "product" and (f.get("maker") or f.get("P127") or f.get("P749")):
+        # a product another organization makes is not a company (Gmail), but a
+        # startup Wikidata keeps as its app, with a Crunchbase profile and an owner
+        # from a date on, was bought (Trello by Atlassian, Shazam by Apple)
+        if kind == "product" and (f.get("maker") or f.get("P127") or f.get("P749")) and not (
+                f.get("P2088") and any(_time(x.get("t"), x.get("pr"))
+                                       for p in ("P127", "P749") for x in f.get(p, ()))):
             stats["outcome_seed_product_of_other_org"] += 1
             continue
         if signals == {"discontinued"} and kind != "product":
