@@ -208,6 +208,9 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(judge("playstudios.com", r, "PLAYSTUDIOS")["v"], "alive")
         r = {"v": "alive", "title": "Best Online Pokies Australia 2026 – Play for Real Money"}
         self.assertEqual(judge("playmoss.com", r, "Playmoss")["why"], "squatted")
+        # a research firm's lapsed domain listing casinos
+        r = {"v": "alive", "title": "Sweepstakes Casinos for 2026 | Social Casino Sites to Play Free"}
+        self.assertEqual(judge("blueshiftideas.com", r, "Blueshift Research")["why"], "squatted")
 
     def test_a_founder_s_lender_is_no_spam_host(self):
         # Bizdom, Dan Gilbert's accelerator, forwards to Quicken Loans
@@ -424,6 +427,100 @@ class ListedJoinTests(unittest.TestCase):
         self.assertNotEqual(uf.find("sbir\x1fcbt"), uf.find("ritter_ipo\x1f1995-04-13:cbtgroup"))
 
 
+class ListedJoinLimitTests(unittest.TestCase):
+    def _run(self, companies, backed, eras, active):
+        from vcgraph.resolve import UnionFind, _link_listed
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        _link_listed(uf, companies, backed, eras, active)
+        return uf
+
+    def test_a_grantee_joins_by_a_name_of_its_own_near_the_listing(self):
+        tularik = "ritter_ipo\x1f1999-12-09:tularik"
+        soft = "ritter_ipo\x1f2000-04-27:softwaretechnologies"
+        photon = "ritter_ipo\x1f1993-01-01:photonx"
+        companies = {tularik: {"name": "Tularik Inc", "founded": 1991, "source": "ritter_ipo"},
+                     "sbir\x1ftularik": {"name": "TULARIK INC", "city": "South San Francisco", "source": "sbir"},
+                     soft: {"name": "Software Technologies", "founded": 1989, "source": "ritter_ipo"},
+                     "sbir\x1fsoft": {"name": "SOFTWARE TECHNOLOGIES INC", "city": "Franklin", "source": "sbir"},
+                     photon: {"name": "Photonx", "founded": 1960, "source": "ritter_ipo"},
+                     "sbir\x1fphoton": {"name": "PHOTONX", "city": "Richland", "source": "sbir"}}
+        active = {"sbir\x1ftularik": {"2003"}, "sbir\x1fsoft": {"1999"}, "sbir\x1fphoton": {"2010"}}
+        uf = self._run(companies, {tularik, soft, photon}, {}, active)
+        self.assertEqual(uf.find("sbir\x1ftularik"), uf.find(tularik))
+        self.assertNotEqual(uf.find("sbir\x1fsoft"), uf.find(soft))      # a name of its trade
+        self.assertNotEqual(uf.find("sbir\x1fphoton"), uf.find(photon))  # grants 17 years on
+
+    def test_a_short_key_stands_only_for_the_name_less_its_legal_form(self):
+        hbo = "ritter_ipo\x1f1981-06-01:hbocompany"
+        rev = "ritter_ipo\x1f2017-01-27:revgroup"
+        jd = "ritter_ipo\x1f2014-05-22:jdcom"
+        tudou = "ritter_ipo\x1f2011-08-16:tudouholdings"
+        apogee = "ritter_ipo\x1f1994-06-07:apogee"
+        companies = {hbo: {"name": "HBO & Company", "source": "ritter_ipo"},
+                     "wd\x1fhbo": {"name": "HBO", "domain": "hbo.com", "source": "cb"},
+                     rev: {"name": "REV Group", "source": "ritter_ipo"},
+                     "cb\x1frev": {"name": "Rev", "domain": "rev.com", "source": "cb"},
+                     jd: {"name": "JD.com Inc", "source": "ritter_ipo"},
+                     "cb\x1fjd": {"name": "JD.com", "domain": "jd.com", "source": "cb"},
+                     tudou: {"name": "Tudou Holdings", "source": "ritter_ipo"},
+                     "cb\x1ftudou": {"name": "Tudou", "domain": "tudou.com", "source": "cb"},
+                     apogee: {"name": "Apogee", "source": "ritter_ipo"},
+                     "cb\x1fapogee": {"name": "Apogee", "country": "USA", "source": "cb"}}
+        eras = {"wd\x1fhbo": ("1972", None), "cb\x1frev": ("2010", None), "cb\x1fjd": ("1998", None),
+                "cb\x1ftudou": ("2005", None), "cb\x1fapogee": ("1985", None)}
+        uf = self._run(companies, {hbo, rev, jd, tudou, apogee}, eras, {})
+        self.assertNotEqual(uf.find("wd\x1fhbo"), uf.find(hbo))
+        self.assertNotEqual(uf.find("cb\x1frev"), uf.find(rev))
+        self.assertEqual(uf.find("cb\x1fjd"), uf.find(jd))
+        self.assertEqual(uf.find("cb\x1ftudou"), uf.find(tudou))
+        self.assertNotEqual(uf.find("cb\x1fapogee"), uf.find(apogee))  # one ordinary word, no site
+
+    def test_coined_names_same_founding_years_and_stray_grant_years(self):
+        gen = "ritter_ipo\x1f2000-08-01:genaissancepharmaceuticals"
+        patho = "ritter_ipo\x1f1995-11-21:pathogenesis"
+        leaf = "ritter_ipo\x1f1986-06-26:interleaf"
+        merus = "ritter_ipo\x1f2016-05-19:merus"
+        coll = "ritter_ipo\x1f1981-10-23:collagen"
+        companies = {gen: {"name": "Genaissance Pharmaceuticals", "founded": 1992, "source": "ritter_ipo"},
+                     "sbir\x1fgen": {"name": "Genaissance Pharmaceuticals", "city": "New Haven", "source": "sbir"},
+                     patho: {"name": "PathoGenesis", "founded": 1991, "source": "ritter_ipo"},
+                     "sbir\x1fpatho": {"name": "PATHOGENESIS CORPORATION", "city": "Seattle", "source": "sbir"},
+                     leaf: {"name": "Interleaf", "founded": 1981, "source": "ritter_ipo"},
+                     "wd\x1fleaf": {"name": "Interleaf", "founded": 1981, "source": "wikidata"},
+                     merus: {"name": "Merus BV", "founded": 2003, "source": "ritter_ipo"},
+                     "cb\x1fmerus": {"name": "Merus", "domain": "merus.nl", "source": "cb"},
+                     coll: {"name": "COLLAGEN", "founded": 1975, "source": "ritter_ipo"},
+                     "sbir\x1fcoll": {"name": "Collagen Corp", "city": "Palo Alto", "source": "sbir"}}
+        eras = {"wd\x1fleaf": ("1981", None), "cb\x1fmerus": ("2003", None)}
+        # a grant dated before Genaissance was founded doesn't place the grantee: its others do
+        active = {"sbir\x1fgen": {"1985", "1994", "1996"}, "sbir\x1fpatho": {"1994"}, "sbir\x1fcoll": {"1985"}}
+        with mock.patch("vcgraph.resolve._dictionary", return_value={"pathogenesis", "interleaf", "collagen"}):
+            uf = self._run(companies, {gen, patho, leaf, merus, coll}, eras, active)
+        self.assertEqual(uf.find("sbir\x1fgen"), uf.find(gen))
+        self.assertEqual(uf.find("sbir\x1fpatho"), uf.find(patho))  # a coined spelling
+        self.assertEqual(uf.find("wd\x1fleaf"), uf.find(leaf))      # founded the same year
+        self.assertEqual(uf.find("cb\x1fmerus"), uf.find(merus))    # BV is a legal form
+        self.assertNotEqual(uf.find("sbir\x1fcoll"), uf.find(coll))  # one ordinary word, nothing more
+
+    def test_firm_pages_alone_and_trade_words_alone(self):
+        inf = "ritter_ipo\x1f1995-06-29:inference"
+        inno = "ritter_ipo\x1f2021-03-04:innovageholding"
+        auto = "ritter_ipo\x1f1988-07-28:automotiveindustries"
+        companies = {inf: {"name": "Inference", "founded": 1982, "source": "ritter_ipo"},
+                     "portfolios\x1finference.ai": {"name": "Inference", "domain": "inference.ai", "source": "portfolios"},
+                     inno: {"name": "InnovAge Holding Corp", "founded": 2016, "source": "ritter_ipo"},
+                     "portfolios\x1finnovage.com": {"name": "Innovage", "domain": "innovage.com", "source": "portfolios"},
+                     auto: {"name": "Automotive Industries", "founded": 1961, "source": "ritter_ipo"},
+                     "wd\x1fauto": {"name": "Automotive Industries", "founded": 1966, "source": "wikidata"}}
+        eras = {"wd\x1fauto": ("1966", "2019")}
+        uf = self._run(companies, {inf, inno, auto}, eras, {})
+        self.assertNotEqual(uf.find("portfolios\x1finference.ai"), uf.find(inf))  # a page of today, a 1995 listing
+        self.assertEqual(uf.find("portfolios\x1finnovage.com"), uf.find(inno))
+        self.assertNotEqual(uf.find("wd\x1fauto"), uf.find(auto))  # trade words, founded five years apart
+
+
 class HiddenLabelTests(unittest.TestCase):
     def test_a_hidden_exit_tag_is_not_read_and_a_misspelt_one_is(self):
         from vcgraph.connectors.portfolios import companies
@@ -510,3 +607,25 @@ class HiddenNameTests(unittest.TestCase):
         self.assertTrue(got["delta.com"].startswith("Delta Bio") and "acquired" not in got["delta.com"])
         self.assertIn('"exit": "acquired"', got["eps.com"])  # the unclosed hidden <li> ended at the next
         self.assertEqual(got["zeta.com"], "Zeta Pay")
+
+
+class NameEraTests(unittest.TestCase):
+    def test_a_namesake_founded_decades_apart_in_another_city_stays_apart(self):
+        from vcgraph.resolve import UnionFind, _same_era
+        companies = {"cb\x1fvisio": {"name": "Visio Corporation", "founded": 1989, "city": "Seattle"},
+                     "fliar\x1fvisiolending.com": {"name": "Visio", "domain": "visiolending.com", "founded": 2011,
+                                                   "city": "Austin"},
+                     "sec_form_d\x1f1": {"name": "VISIO LTD", "founded": 2006, "city": "Austin"},
+                     "cbi\x1ffan": {"name": "Fanatics", "founded": 2002, "city": "Jacksonville"},
+                     "cb\x1ffan": {"name": "Fanatics", "domain": "fanaticsinc.com", "founded": 1995,
+                                   "city": "Jacksonville"}}
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        has_domain = {"fliar\x1fvisiolending.com", "cb\x1ffan"}
+        kept = _same_era(uf, [("cb", "cb\x1fvisio"), ("fliar", "fliar\x1fvisiolending.com"),
+                              ("sec_form_d", "sec_form_d\x1f1")], companies, has_domain)
+        self.assertNotIn(("cb", "cb\x1fvisio"), kept)
+        self.assertIn(("sec_form_d", "sec_form_d\x1f1"), kept)  # a filer's year decides nothing
+        # the same city: a different founding year is only a source's disagreement
+        self.assertEqual(len(_same_era(uf, [("cbi", "cbi\x1ffan"), ("cb", "cb\x1ffan")], companies, has_domain)), 2)

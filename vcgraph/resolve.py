@@ -537,12 +537,12 @@ Span = tuple[str | None, str | None]  # (first sign of the company, its first ex
 
 
 def company_eras(sources: list[str], companies: dict[str, dict],
-                 active: dict[str, str] | None = None) -> dict[str, Span]:
+                 active: dict[str, set[str]] | None = None) -> dict[str, Span]:
     """Record -> when its company first shows (founding year, or its earliest
     dated early round: grants and later rounds also go to public companies) and
     when it ended (its earliest dated, reported exit or closure), from the
-    staged records. `active`, when given, gets each record's earliest dated
-    round, grant or event of any kind."""
+    staged records. `active`, when given, gets the years of each record's dated
+    rounds, grants and events of any kind."""
     began: dict[str, str] = {n: f"{r['founded']:04d}" for n, r in companies.items()
                              if isinstance(r.get("founded"), int) and r["founded"] > 0}
     ended: dict[str, str] = {}
@@ -552,17 +552,16 @@ def company_eras(sources: list[str], companies: dict[str, dict],
             if not d[:4].isdigit() or (r.get("round_key") or "").startswith("listed:"):
                 continue
             n = _node(s, r["company_key"])
-            if active is not None and n in companies and d < active.get(n, "9999"):
-                active[n] = d
+            if active is not None and n in companies:
+                active.setdefault(n, set()).add(d[:4])
             if r.get("round_type") in EARLY_ROUNDS | {"series_a"} and n in companies and d < began.get(n, "9999"):
                 began[n] = d
         for o in read_staging(s, "outcome"):
             # an event's own date: a snapshot's ("closed" by Crunchbase's 2015
             # export) says only that it had happened by then
             w = o.get("date") or ""
-            if active is not None and w[:4].isdigit() and (n := _node(s, o["company_key"])) in companies \
-                    and w < active.get(n, "9999"):
-                active[n] = w
+            if active is not None and w[:4].isdigit() and (n := _node(s, o["company_key"])) in companies:
+                active.setdefault(n, set()).add(w[:4])
             if o.get("status") in TERMINAL and o.get("basis") == "reported":
                 n = _node(s, o["company_key"])
                 if w[:4].isdigit() and n in companies and w < ended.get(n, "9999"):
@@ -737,19 +736,62 @@ def _listing_name(name: str) -> str:
     return name
 
 
+# what a listing's name may lose and still name the company: a legal form or a
+# holding entity's word, not "& Company" (HBO & Company was not HBO) or "Group"
+# (REV Group is not Rev, ISS Group not ISS A/S)
+_LEGAL_FORM = {"inc", "corp", "corporation", "co", "ltd", "limited", "llc", "plc", "nv", "n", "v", "sa", "s", "a",
+               "ag", "the", "holding", "holdings", "cayman", "bv", "b", "gmbh", "ab", "as", "asa", "oy", "oyj",
+               "spa", "srl", "sarl", "sas", "kk", "pty", "pte", "lp", "llp", "se", "ltda", "bhd", "sdn"}
+# words that say what a company does, not which one it is: a grantee named only
+# with them ('Open Solutions' of Edmond, 'Integrated Software' of Palm Bay) is no
+# listed company of that name
+_TRADE_WORDS = {"health", "healthcare", "tech", "digital", "global", "international", "medical", "energy",
+                "software", "solutions", "integrated", "technologies", "technology", "systems", "science",
+                           "sciences", "state", "of", "the", "and", "art", "open", "applied", "advanced", "general",
+                           "national", "data", "computer", "computers", "research", "products", "industries",
+                           "services", "engineering", "associates", "laboratories", "labs", "group", "network",
+                           "networks", "communications", "electronics", "instruments", "devices", "materials",
+                           "automotive", "design", "development", "management", "resources", "information"}
+
+
+def _trade_name(name: str) -> bool:
+    toks = [t for t in re.findall(r"[a-z0-9]+", name.lower()) if t not in _LEGAL_FORM]
+    return bool(toks) and all(t in _TRADE_WORDS or t.isdigit() for t in toks)
+
+
+_PAGE_ONLY_BEFORE = 2005  # a cluster only firm pages know takes no listing from before this year
+_PAGE_SOURCES = {"portfolios", "websites", "dns_liveness"}
+
+
 def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
-                 eras: dict[str, Span] | None = None, active: dict[str, str] | None = None) -> int:
-    """A venture-backed US listing (Ritter's: a name, often a ticker, no site, no
-    country) joins the record cluster of that name: the only one, or the only
-    one with a site of its own when the others place nowhere else (Uxin's IPO
-    and xin.com's Uxin, Firefly Aerospace's). Names of any length count, since
-    only startups' listings come in, but never a company of another era
-    (`_apart`: StubHub, bought by eBay in 2007, is not the StubHub Holdings
-    listed in 2025)."""
+                 eras: dict[str, Span] | None = None, active: dict[str, set[str]] | None = None) -> int:
+    """A venture-backed US listing (Ritter's: a name, often a ticker, a founding
+    year, no site, no country) joins the record cluster of that name: the only
+    one, or the only one with a site of its own when the others place nowhere
+    else (Uxin's IPO and xin.com's Uxin, Firefly Aerospace's). Never a company of
+    another era (`_apart`: StubHub, bought by eBay in 2007, is not the StubHub
+    Holdings listed in 2025), by one ordinary word unless the cluster has a site
+    (Slack's, not Apogee's) or a coined spelling (PathoGenesis) or the same founding
+    year (Interleaf's 1981), by trade words alone ('Automotive Industries') unless
+    founded the same year, or by a short key the name lost more than its legal
+    form to reach. A cluster only firm pages know (a name and a site) takes no
+    listing from before 2005: the pages are recent, and their Inference is
+    inference.ai, not the Inference listed in 1995. A grantee (an SBIR record: a name and a city, no start, no
+    site) joins only by a name that says more than its trade, and only when a
+    grant of its falls from two years before the listed company's founding to
+    twelve after its listing: a 1989 company's IPO is no grantee's of 1986. Any
+    grant, not the first: old awards carry stray years (Genaissance, founded in
+    1992, has one dated 1985)."""
+    words = _dictionary()
     spans = _spans(uf, eras or {})
+    seen: dict[str, set[str]] = defaultdict(set)  # cluster -> years it was active
+    for n, ys in (active or {}).items():
+        seen[uf.find(n)] |= ys
     has_domain = {uf.find(n) for n, r in companies.items() if r.get("domain") and r["source"] != "wikidata"}
     by_key: dict[str, set[str]] = defaultdict(set)
+    members: dict[str, list[str]] = defaultdict(list)
     for n, r in companies.items():
+        members[uf.find(n)].append(n)
         if n not in backed and (k := name_key(r.get("name") or "")):
             by_key[k].add(n)
     listed: dict[str, set[str]] = defaultdict(set)  # cluster -> years its listings name
@@ -762,8 +804,14 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
         if not r:
             continue
         me = uf.find(n)
-        for k in dict.fromkeys([name_key(r.get("name") or ""), name_key(_listing_name(r.get("name") or ""))]):
-            if len(k) < 3 or k not in by_key:
+        name = r.get("name") or ""
+        ipo = n.split("\x1f", 1)[-1][:4]
+        if not ipo.isdigit():
+            continue
+        founded = r["founded"] if isinstance(r.get("founded"), int) and r["founded"] > 1800 else None
+        rest = "".join(t for t in re.findall(r"[a-z0-9]+", name.lower()) if t not in _LEGAL_FORM)
+        for k in dict.fromkeys([name_key(name), name_key(_listing_name(name))]):
+            if len(k) < 3 or k not in by_key or len(k) < 6 and k != rest:
                 continue
             roots = {uf.find(m) for m in by_key[k]} - {me}
             if not roots:
@@ -777,20 +825,35 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
                 roots = sited
             anchor = next(iter(roots))
             began = (spans.get(anchor) or (None, None))[0]
-            ipo = n.split("\x1f", 1)[-1][:4]
             # a short name must have a start we know, before the listing (CBT's
             # 1995 IPO is not an SBIR grantee's of 2010), and no company lists twice
             # years apart
-            short = len(k) < 6 and not (began and ipo.isdigit() and began[:4] <= ipo)
-            twice = any(abs(int(y) - int(ipo)) > 1 for y in listed.get(anchor, ()) if ipo.isdigit())
+            short = len(k) < 6 and not (began and began[:4] <= ipo)
+            twice = any(abs(int(y) - int(ipo)) > 1 for y in listed.get(anchor, ()))
+            plain = _one_word(name, k, words) and anchor not in has_domain and not (
+                re.search(r"[a-z][A-Z]", name) or founded and began and began[:4] == f"{founded:04d}")
+            grantee = not began and anchor not in has_domain and all(
+                companies[m]["source"] == "sbir" for m in by_key[k] if uf.find(m) == anchor)
+            lo, hi = (founded or int(ipo) - 15) - 2, int(ipo) + 12
+            unplaced = grantee and (_trade_name(name) or not any(
+                y.isdigit() and lo <= int(y) <= hi for y in seen.get(anchor, ())))
+            # a firm's page names Inference (inference.ai), not the Inference listed in 1995
+            paged = not began and int(ipo) < _PAGE_ONLY_BEFORE and all(
+                companies[m]["source"] in _PAGE_SOURCES for m in members.get(anchor, ()))
+            # 'Automotive Industries' of 1961 is not Israel's of 1966
+            trade = _trade_name(name) and not (founded and began and abs(int(began[:4]) - founded) <= 1)
             # the listing shows the company was there that year at least
             mine = spans.get(me) or (None, None)
-            mine = (mine[0] or (n.split("\x1f", 1)[-1][:10] if ipo.isdigit() else None), mine[1])
-            if not short and not twice and not _apart(mine, spans.get(anchor)):
+            mine = (mine[0] or n.split("\x1f", 1)[-1][:10], mine[1])
+            if not (short or twice or plain or unplaced or trade or paged or _apart(mine, spans.get(anchor))):
                 uf.union(me, anchor)
                 root = uf.find(me)
                 spans[root] = _join_span(spans.pop(me, None), spans.pop(anchor, None))
                 listed[root] = listed.pop(anchor, set()) | listed.pop(me, set()) | {ipo}
+                if anchor in has_domain or me in has_domain:
+                    has_domain.add(root)
+                seen[root] = seen.pop(anchor, set()) | seen.pop(me, set())
+                members[root] = members.pop(anchor, []) + members.pop(me, [])
                 links += 1
             break
     return links
@@ -1444,6 +1507,30 @@ def link_firms(firms: dict[str, dict], portfolio: dict[str, set[str]],
 _STATE_TAIL = re.compile(r"/\s*[A-Za-z]{2,3}/?\s*$")
 
 
+def _same_era(uf: UnionFind, members: list[tuple[str, str]], companies: dict[str, dict],
+              has_domain: set[str]) -> list[tuple[str, str]]:
+    """A name's records, less those founded over ten years apart from, and in
+    another city than, the company with a site: Visio of Seattle (1989), bought
+    by Microsoft, is not Austin's Visio lender of 2011. With no site to go by,
+    such a clash makes the name ambiguous. A Form D's year is the filer's
+    incorporation, often a new holding company's, so it decides nothing here."""
+    def place(s: str, n: str) -> tuple[int, str] | None:
+        f, c = companies[n].get("founded"), (companies[n].get("city") or "").strip().lower()
+        ok = isinstance(f, int) and f > 1800 and c and s not in ("sec_form_d", "cbinsights_unicorns")
+        return (f, c) if ok else None
+
+    def clash(p, q) -> bool:
+        return bool(p and q and abs(p[0] - q[0]) > 10 and p[1] != q[1])
+    sited = list(dict.fromkeys(uf.find(n) for _, n in members if uf.find(n) in has_domain))
+    if len(sited) == 1:
+        anchor = [place(s, n) for s, n in members if uf.find(n) == sited[0]]
+        return [(s, n) for s, n in members if not any(clash(place(s, n), a) for a in anchor)]
+    placed = [place(s, n) for s, n in members]
+    if any(clash(p, q) for i, p in enumerate(placed) for q in placed[i + 1:]):
+        return []
+    return members
+
+
 def _plain_filer(members: list[tuple[str, str]], companies: dict[str, dict]) -> list[tuple[str, str]]:
     """One source's several records under one name are ambiguous, except an SEC
     filer that reincorporated: 'MedicaMetrix, Inc.' and 'MedicaMetrix, Inc/DE'.
@@ -1463,7 +1550,7 @@ def _plain_filer(members: list[tuple[str, str]], companies: dict[str, dict]) -> 
 
 def link_companies(companies: dict[str, dict], stats: Counter | None = None,
                    eras: dict[str, Span] | None = None, backed: set[str] | None = None,
-                   active: dict[str, str] | None = None) -> UnionFind:
+                   active: dict[str, set[str]] | None = None) -> UnionFind:
     """Every company-merging rule in order: shared ids (a domain passed on to a new
     company excepted), then name and country, then name alone."""
     stats = stats if stats is not None else Counter()
@@ -1501,8 +1588,8 @@ def link_companies(companies: dict[str, dict], stats: Counter | None = None,
                 key += ((r.get("city") or "").strip().lower(),)
             groups[key].append((r["source"], n))
     # Two different domained companies sharing a name make the name ambiguous.
-    groups = {k: _plain_filer(m, companies) for k, m in groups.items()
-              if len({cuf.find(n) for _, n in m if cuf.find(n) in has_domain}) <= 1}
+    groups = {k: _same_era(cuf, _plain_filer(m, companies), companies, has_domain)
+              for k, m in groups.items() if len({cuf.find(n) for _, n in m if cuf.find(n) in has_domain}) <= 1}
     stats["company_links_name"] = _link_unambiguous(cuf, groups)
     stats["company_links_name_only"] = _link_name_only(cuf, companies, eras)
     stats["company_links_moved"] = _link_moved(cuf, companies, eras, stats)
@@ -1556,7 +1643,7 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     backed = {_node("ritter_ipo", o["company_key"]) for o in read_staging("ritter_ipo", "outcome")
               if re.match(r"U\.S\. IPO; (?:VC|growth-capital)-backed", o.get("detail") or "")} \
         if "ritter_ipo" in sources else set()
-    active: dict[str, str] = {}
+    active: dict[str, set[str]] = {}
     eras = company_eras(sources, companies, active)
     cuf = link_companies(companies, stats, eras, backed, active)
     clusters: dict[str, list[str]] = defaultdict(list)
@@ -1594,6 +1681,10 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             company_refs.append((cid, r["source"], r["key"], None, None))
             for sch, v in (r.get("ids") or {}).items():
                 company_refs.append((cid, r["source"], r["key"], sch, str(v)))
+    # a company some record places in the brand's home country (uShip: Austin in
+    # Crunchbase's 2013 export, Amsterdam in its 2015 one) may have taken the
+    # deal there: only a company no record places in the US is the regional fund's
+    us_records = {company_id[n] for n, r in companies.items() if r.get("country") == "USA" and n in company_id}
     del companies
 
     # ---- firms -----------------------------------------------------------
@@ -1642,7 +1733,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
                 continue
             # Sequoia Capital's name on a Chinese company: Sequoia China's deal, once
             # there was a Sequoia China (a list of failures names its own firm)
-            if (s != "curated" and fid in regional and (local := regional[fid].get(co_country.get(cid)))
+            if (s != "curated" and fid in regional and cid not in us_records
+                    and (local := regional[fid].get(co_country.get(cid)))
                     and _in_years((r.get("date") or "")[:4], regional_since.get(local, (0, None)))):
                 fid = local
                 stats["investments_regional"] += 1

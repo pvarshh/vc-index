@@ -167,7 +167,10 @@ _SQUAT = re.compile(r"(xoilac|casino|slot(?!t)|gacor|togel|judi|sbobet|bandar|po
 # a social casino's own page (PLAYSTUDIOS, Golden Hearts Games): play for free,
 # where a lapsed domain's gambling buyer sells real-money play
 _FREE_PLAY = re.compile(r"free[- ]to[- ]play|\bplay (?:for )?free\b|no purchase necessary|social casino", re.I)
-_REAL_MONEY = re.compile(r"real money|withdrawal|payout|deposit|bonus|daftar|gacor|togel|\btoto\b", re.I)
+_REAL_MONEY = re.compile(r"real money|withdrawal|payout|deposit|bonus|daftar|gacor|togel|\btoto\b|"
+                         r"sweepstakes casinos|\b(?:best|top)\b.*\b20\d\d\b|\b20\d\d\b.*\b(?:best|top|list)\b", re.I)
+# a company that makes games: its own page may be a free-to-play casino's
+_GAME_MAKER = re.compile(r"play|game|studio|casino|slot|poker|bingo|jackpot|spin|interactive", re.I)
 # a page title selling gambling and the like: what a lapsed domain's buyer puts up
 _SPAM_TITLE = re.compile(r"\b(betting|casinos?|slots?|slot gacor|gambling|sportsbook|judi|togel|bandar|"
                          r"situs|sbobet|pokies|payday loans?|escorts?|essay writing|viagra|cialis|"
@@ -682,7 +685,8 @@ def judge(d: str, r: dict, name: str | None) -> dict:
     # lapsed domain is what gambling sites buy: the title must name the company
     title = r.get("title") or ""
     if v == "alive" and name and _SPAM_TITLE.search(title) and not (
-            _FREE_PLAY.search(title) and not _REAL_MONEY.search(title)):
+            _FREE_PLAY.search(title) and not _REAL_MONEY.search(title)
+            and _GAME_MAKER.search(f"{name} {d.split('.')[0]}")):
         from ..normalize import name_key
         label = re.escape(re.sub(r"^(get|try|join|use|go|hey)(?=[a-z]{4})", "", d.split(".")[0]))
         # Betsperts' own betting site names itself, Card Player Media's says

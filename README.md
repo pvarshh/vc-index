@@ -68,8 +68,9 @@ project collects itself:
   hosting placeholder or a Cloudflare "origin gone" page, offers the domain
   for sale in its title ("Bottlenose.com is for sale"), now sells gambling or
   the like under a title that doesn't name the company (clinkle.com: "Betting
-  Sites – Top-Rated Legal Online Betting Platforms"; a social casino's own
-  free-play pages are its business), says it shut down, or
+  Sites – Top-Rated Legal Online Betting Platforms"; a games maker's own
+  free-play pages are its business, but not a lapsed domain's list of
+  sweepstakes casinos), says it shut down, or
   no server answers at all (bare domain and www) on two different days, the
   second time also when asked alone. The same night's retry doesn't count: a
   crawl of 27,000 sites missed Astronics and BioGaia, which answer when asked
@@ -309,7 +310,10 @@ they drive matching.
 **Matching.** Records from different sources merge when they share an
 identifier that is unambiguous within each source (a domain used by two
 companies in one source links neither). Companies without a shared identifier
-fall back to normalized name + country under the same rule. Firms also merge
+fall back to normalized name + country under the same rule, except a record
+founded over ten years apart from the one with a site, in another city (Visio
+of Seattle, 1989, is not Austin's Visio lender of 2011; a Form D's year is a
+filer's incorporation and doesn't count). Firms also merge
 on normalized name, plus `data/curated/firm_aliases.json`; firms listed in
 `data/curated/firm_distinct.json` (Trinity Ventures and Trinity Capital, Matrix
 Partners and Matrix Partners India) never merge, whatever rule would join them.
@@ -320,7 +324,9 @@ deals dated after the regional fund began (`regional_since`), or undated, move,
 and never a row of the curated failure list. A fund that took the brand's deals
 only for a while takes dated ones from then (`regional_until`): Benchmark
 Capital Europe's became Balderton's in 2007, and Greylock's Israel and London
-team became 83North in 2015.
+team became 83North in 2015. A company any source places in the US keeps the
+brand's own deal, whatever country another record gives it (uShip, of Austin,
+stays Benchmark's though a 2015 record says the Netherlands).
 Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
 domains, names and sites that a source we may share supplied. A site that
 forwards to another domain joins the company there when both have the same
@@ -334,7 +340,18 @@ the main domain (bj.ganji.com, Ganji). A venture-backed US listing from Ritter's
 IPO list (a name and a ticker) joins the one company of that name, or the one
 with a site when the others place nowhere else; a name under six letters needs
 the company's start, before the listing, and no company lists twice years
-apart. A forward to another name founded the same year, in the same country, is
+apart. A name under six letters must be the whole name less its legal form
+(Merus BV is Merus; HBO & Company is not HBO). One ordinary word joins only a
+company with a site of its own, a coined spelling (PathoGenesis) or the same
+founding year (Interleaf, 1981). Trade words alone ("Automotive Industries")
+need the same founding year: Ritter's 1961 maker isn't Israel's of 1966. A
+company known only from firm pages takes no listing from before 2005, since
+those pages are recent and their Inference is inference.ai, not the Inference
+listed in 1995. An SBIR grantee joins only by a name that says more than its
+trade, and only when one of its grants falls between two years before the
+listed company's founding and twelve after its listing. Any grant counts, not
+only the first, because old awards carry stray years. A forward to another
+name founded the same year, in the same country, is
 the company renamed and joins it (snowplowanalytics.com to snowplow.io); when
 the new site doesn't name the company, the two names must also share their
 first five letters (UrbanClap, Urban Company), since a buyer founded the same
