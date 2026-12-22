@@ -737,29 +737,16 @@ def _listing_name(name: str) -> str:
     return name
 
 
-# what a listing's name may lose and still name the company: a legal form, not
-# "& Company" (HBO & Company was not HBO) or "Group" (REV Group is not Rev)
-_LEGAL_FORM = {"inc", "corp", "corporation", "co", "ltd", "limited", "llc", "plc", "nv", "sa", "the"}
-
-
 def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
                  eras: dict[str, Span] | None = None, active: dict[str, str] | None = None) -> int:
-    """A venture-backed US listing (Ritter's: a name, often a ticker, a founding
-    year, no site, no country) joins the record cluster of that name: the only
-    one, or the only one with a site of its own when the others place nowhere
-    else (Uxin's IPO and xin.com's Uxin, Firefly Aerospace's). Never a company of
-    another era (`_apart`: StubHub, bought by eBay in 2007, is not the StubHub
-    Holdings listed in 2025), never by one ordinary word (Apogee), and a cluster
-    with neither a site nor a start of its own (an SBIR grantee: a name and a
-    city) joins only when it shows up between two years before the listed
-    company's founding and three after its listing: a 1981 listing's Silicon
-    Systems is not an SSD maker with a 2004 round."""
-    words = _dictionary()
+    """A venture-backed US listing (Ritter's: a name, often a ticker, no site, no
+    country) joins the record cluster of that name: the only one, or the only
+    one with a site of its own when the others place nowhere else (Uxin's IPO
+    and xin.com's Uxin, Firefly Aerospace's). Names of any length count, since
+    only startups' listings come in, but never a company of another era
+    (`_apart`: StubHub, bought by eBay in 2007, is not the StubHub Holdings
+    listed in 2025)."""
     spans = _spans(uf, eras or {})
-    seen: dict[str, str] = {}
-    for n, d in (active or {}).items():
-        r = uf.find(n)
-        seen[r] = min(d, seen.get(r, d))
     has_domain = {uf.find(n) for n, r in companies.items() if r.get("domain") and r["source"] != "wikidata"}
     by_key: dict[str, set[str]] = defaultdict(set)
     for n, r in companies.items():
@@ -775,17 +762,8 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
         if not r:
             continue
         me = uf.find(n)
-        name = r.get("name") or ""
-        ipo = n.split("\x1f", 1)[-1][:4]
-        if not ipo.isdigit():
-            continue
-        founded = r["founded"] if isinstance(r.get("founded"), int) and r["founded"] > 1800 else None
-        for k in dict.fromkeys([name_key(name), name_key(_listing_name(name))]):
-            if len(k) < 3 or k not in by_key or _one_word(name, k, words):
-                continue
-            # a short key stands only for the whole name, less its legal form
-            rest = [w for w in re.findall(r"[a-z0-9]+", name.lower()) if w not in _LEGAL_FORM]
-            if len(k) < 6 and (len(rest) != 1 or name_key(rest[0]) != k):
+        for k in dict.fromkeys([name_key(r.get("name") or ""), name_key(_listing_name(r.get("name") or ""))]):
+            if len(k) < 3 or k not in by_key:
                 continue
             roots = {uf.find(m) for m in by_key[k]} - {me}
             if not roots:
@@ -799,28 +777,20 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
                 roots = sited
             anchor = next(iter(roots))
             began = (spans.get(anchor) or (None, None))[0]
+            ipo = n.split("\x1f", 1)[-1][:4]
             # a short name must have a start we know, before the listing (CBT's
             # 1995 IPO is not an SBIR grantee's of 2010), and no company lists twice
             # years apart
-            short = len(k) < 6 and not (began and began[:4] <= ipo)
-            twice = any(abs(int(y) - int(ipo)) > 1 for y in listed.get(anchor, ()))
-            # a company that began long before the listed one was founded is another
-            older = bool(began and founded and int(began[:4]) < founded - 2)
-            # with no start and no site, only its first sign can place it
-            first = seen.get(anchor, "")
-            unplaced = not began and anchor not in has_domain and not (
-                first[:4].isdigit() and (founded or int(ipo) - 15) - 2 <= int(first[:4]) <= int(ipo) + 3)
+            short = len(k) < 6 and not (began and ipo.isdigit() and began[:4] <= ipo)
+            twice = any(abs(int(y) - int(ipo)) > 1 for y in listed.get(anchor, ()) if ipo.isdigit())
             # the listing shows the company was there that year at least
             mine = spans.get(me) or (None, None)
-            mine = (mine[0] or n.split("\x1f", 1)[-1][:10], mine[1])
-            if not (short or twice or older or unplaced or _apart(mine, spans.get(anchor))):
+            mine = (mine[0] or (n.split("\x1f", 1)[-1][:10] if ipo.isdigit() else None), mine[1])
+            if not short and not twice and not _apart(mine, spans.get(anchor)):
                 uf.union(me, anchor)
                 root = uf.find(me)
                 spans[root] = _join_span(spans.pop(me, None), spans.pop(anchor, None))
                 listed[root] = listed.pop(anchor, set()) | listed.pop(me, set()) | {ipo}
-                if anchor in has_domain or me in has_domain:
-                    has_domain.add(root)
-                seen[root] = min(filter(None, (seen.pop(anchor, ""), seen.pop(me, ""))), default="")
                 links += 1
             break
     return links

@@ -423,42 +423,6 @@ class ListedJoinTests(unittest.TestCase):
         self.assertNotEqual(uf.find("cb\x1fstubhub"), uf.find("ritter_ipo\x1f2025-09-17:stubhubholdings"))
         self.assertNotEqual(uf.find("sbir\x1fcbt"), uf.find("ritter_ipo\x1f1995-04-13:cbtgroup"))
 
-    def _run_active(self, companies, backed, eras, active):
-        from vcgraph.resolve import UnionFind, _link_listed
-        uf = UnionFind()
-        for n in companies:
-            uf.find(n)
-        _link_listed(uf, companies, backed, eras, active)
-        return uf
-
-    def test_a_grantee_joins_only_when_its_grants_fall_near_the_listing(self):
-        ritter = "ritter_ipo\x1f1996-02-01:targetedgenetics"
-        other = "ritter_ipo\x1f1993-05-01:softwaretechnologies"
-        companies = {ritter: {"name": "Targeted Genetics", "founded": 1989, "source": "ritter_ipo"},
-                     "sbir\x1ftg": {"name": "TARGETED GENETICS CORP", "city": "Seattle", "source": "sbir"},
-                     other: {"name": "Software Technologies", "founded": 1989, "source": "ritter_ipo"},
-                     "sbir\x1fst": {"name": "SOFTWARE TECHNOLOGIES INC", "city": "Franklin", "source": "sbir"}}
-        active = {"sbir\x1ftg": "1994-07-01", "sbir\x1fst": "1986-03-01"}
-        uf = self._run_active(companies, {ritter, other}, {}, active)
-        self.assertEqual(uf.find("sbir\x1ftg"), uf.find(ritter))
-        self.assertNotEqual(uf.find("sbir\x1fst"), uf.find(other))
-
-    def test_a_listing_s_name_loses_only_its_legal_form_and_never_joins_by_one_word(self):
-        hbo = "ritter_ipo\x1f1981-06-01:hbocompany"
-        rev = "ritter_ipo\x1f2017-01-27:revgroup"
-        apogee = "ritter_ipo\x1f1990-01-01:apogee"
-        companies = {hbo: {"name": "HBO & Company", "source": "ritter_ipo"},
-                     "wd\x1fhbo": {"name": "HBO", "domain": "hbo.com", "source": "cb"},
-                     rev: {"name": "REV Group", "source": "ritter_ipo"},
-                     "cb\x1frev": {"name": "Rev", "domain": "rev.com", "source": "cb"},
-                     apogee: {"name": "Apogee", "source": "ritter_ipo"},
-                     "cb\x1fapogee": {"name": "Apogee", "domain": "apogee.example", "source": "cb"}}
-        eras = {"wd\x1fhbo": ("1972", None), "cb\x1frev": ("2010", None), "cb\x1fapogee": ("1985", None)}
-        uf = self._run_active(companies, {hbo, rev, apogee}, eras, {})
-        self.assertNotEqual(uf.find("wd\x1fhbo"), uf.find(hbo))
-        self.assertNotEqual(uf.find("cb\x1frev"), uf.find(rev))
-        self.assertNotEqual(uf.find("cb\x1fapogee"), uf.find(apogee))
-
 
 class HiddenLabelTests(unittest.TestCase):
     def test_a_hidden_exit_tag_is_not_read_and_a_misspelt_one_is(self):
