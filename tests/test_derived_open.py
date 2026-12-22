@@ -113,6 +113,15 @@ class DnsCheckTests(Patched):
             dns_liveness.parse()
         self.assertEqual({r.get("key") or r.get("company_key") for r in Writer.last.recs}, {"open.com"})
 
+    def test_domains_are_read_as_the_matcher_reads_them(self):
+        extra = {"yc": {"company": [{"key": "e", "name": "Entangl", "domain": "entangl.com,"},
+                                    {"key": "l", "name": "Links", "domain": "linktr.ee"}]}}
+        with mock.patch.dict(STAGED, extra):
+            self.assertEqual(dns_liveness._domains(), {"shared.com", "open.com", "entangl.com"})
+            with mock.patch.object(websites, "staged_sources", staged), \
+                    mock.patch.object(websites, "read_staging", read):
+                self.assertEqual(websites._domains()["entangl.com"], "Entangl")
+
     def test_a_name_with_no_address_but_working_mail_is_no_death(self):
         tmp = Path(tempfile.mkdtemp()) / "results.json"
         tmp.write_text(json.dumps({"open.com": {"status": "gone", "checked": "2026-12-01", "mail": "yes"},

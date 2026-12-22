@@ -18,6 +18,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import dnscheck
+from ..normalize import domain as host_of
 from ..records import NOT_REDISTRIBUTED, RAW_DIR, StagingWriter, read_staging, staged_sources
 
 SOURCE = "dns_liveness"
@@ -54,9 +55,9 @@ def _domains() -> set[str]:
         if s in (SOURCE, "websites", "sec_acquisitions") or s in NOT_REDISTRIBUTED:
             continue
         for r in read_staging(s, "company"):
-            d = r.get("domain") or (r.get("ids") or {}).get("domain")
-            if d:
-                out.add(d.lower())
+            # as the matcher reads it: asked as written, "entangl.com," never resolves
+            if d := host_of(r.get("domain") or (r.get("ids") or {}).get("domain")):
+                out.add(d)
     return out
 
 

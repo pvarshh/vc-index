@@ -36,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .. import dnscheck
 from ..http import read_capped, user_agent
+from ..normalize import domain as host_of
 from ..privacy import scrub as _scrub_contacts
 from ..records import NOT_REDISTRIBUTED, RAW_DIR, StagingWriter, read_staging, staged_sources
 from ._portfolio import save_json
@@ -542,9 +543,10 @@ def _domains() -> dict[str, str | None]:
         if s in _DERIVED or s in NOT_REDISTRIBUTED:
             continue
         for rec in read_staging(s, "company"):
-            d = rec.get("domain") or (rec.get("ids") or {}).get("domain")
-            if d and "." in d:
-                d = d.lower()
+            # as the matcher reads it: "entangl.com," is entangl.com, a link to a
+            # shared host (calendly.com, linktr.ee) no company's site
+            d = host_of(rec.get("domain") or (rec.get("ids") or {}).get("domain"))
+            if d:
                 if not out.get(d) and rec.get("name") and rec["name"].lower() != d:
                     out[d] = rec["name"]
                 out.setdefault(d, None)
