@@ -319,7 +319,8 @@ def _text(page: str) -> tuple[str, str]:
 
 
 def _get(url: str, timeout: float | None = None) -> tuple[int, str, str]:
-    """(status, final URL, body); status 0 when nothing answered."""
+    """(status, final URL, body); status 0 when no server took the connection, -2
+    when one did and then sent nothing (some stall a client they take for a bot)."""
     req = urllib.request.Request(url, headers={"User-Agent": user_agent(), "Accept-Encoding": "identity",
                                                "Accept": "text/html,application/xhtml+xml"})
     try:
@@ -344,8 +345,8 @@ def _get(url: str, timeout: float | None = None) -> tuple[int, str, str]:
         return (-1 if isinstance(e.reason, socket.gaierror) else 0), url, ""
     except socket.gaierror:
         return -1, url, ""
-    except Exception:
-        return 0, url, ""
+    except Exception:  # raised after the connection was made: urlopen wraps what comes before
+        return -2, url, ""
 
 
 def _quote(text: str, m: re.Match) -> str:
@@ -367,12 +368,15 @@ def check(domain: str, name: str | None = None) -> dict:
     tries = (home, f"http://{domain}/") if bare == "ok" else (home, f"http://www.{domain}/")
     if bare == "ok" and www == "ok":  # many sites answer only on www, the bare name resolving to nothing
         tries += (f"https://www.{domain}/", f"http://www.{domain}/")
-    lookup_failed = False
+    lookup_failed = silent = False
     first = None
     for url in tries:
         status, final, body = _get(url)
         if status == -1:
             lookup_failed = True
+            continue
+        if status == -2:
+            silent = True
             continue
         if not status:
             continue
@@ -384,6 +388,8 @@ def check(domain: str, name: str | None = None) -> dict:
         first = first or v
     if first:
         return first
+    if silent:  # a server someone still runs, which wouldn't talk to us
+        return {**r, "v": "unknown", "why": "silent", "ev": "a server takes connections but sent no page"}
     if lookup_failed:
         return {**r, "v": "unknown", "why": "dnserror", "ev": "our resolver failed to look the name up"}
     return {**r, "v": "unreachable", "why": "no answer", "ev": "nothing answered on http or https"}
@@ -405,7 +411,7 @@ def _page(r: dict, status: int, final: str, body: str, domain: str, name: str | 
         if urllib.parse.urlsplit(target).path.rstrip("/") == "/lander":
             return {**r, "v": "dead", "why": "parked", "ev": "redirects to a /lander page, the standard domain-parking landing page"}
         s2, f2, b2 = _get(target)
-        if s2:
+        if s2 > 0:
             status, final, body = s2, f2, b2
     # a page that is only a frame around another site: judge the framed site
     fr = re.search(r"<frame[^>]+src=[\"']?(https?://[^\"'\s>]+)|<iframe[^>]+src=[\"']?(https?://[^\"'\s>]+)[^>]*(100%|100vh)", body[:5000], re.I)
@@ -545,7 +551,12 @@ def fetch(refresh: bool = False, max_age: int | None = None, budget: int | None 
                 prev = results.get(d)
                 res = fut.result()
                 res["v2"] = True
-                if prev and prev.get("v") == "unreachable" and res.get("v") == "unreachable":
+                if res.get("why") == "no answer":
+                    # no server, again: dead only once a quiet look (below) agrees
+                    since = _down_since(prev)
+                    if since and since < res["checked"]:
+                        res["since"] = since
+                elif prev and prev.get("v") == "unreachable" and res.get("v") == "unreachable":
                     res.update(_twice(res, f"on {prev['checked']} and {res['checked']}"))  # down on two separate days
                 results[d] = res
                 done += 1
@@ -560,7 +571,12 @@ def fetch(refresh: bool = False, max_age: int | None = None, budget: int | None 
     _TIMEOUT = 25  # slowly: some hosts take 20 seconds to say their server is gone
     with ThreadPoolExecutor(128) as pool:  # different hosts each: only the timeout is slow
         for i, (d, res) in enumerate(zip(again, pool.map(lambda d: _safe_check(d, names.get(d)), again)), 1):
-            if res.get("v") == "unreachable":
+            if res.get("why") == "no answer":
+                # the same night's two tries aren't two days: a crawl this size drops
+                # sites that answer when asked alone (Astronics, BioGaia)
+                if results[d].get("since"):
+                    res["since"] = results[d]["since"]
+            elif res.get("v") == "unreachable":
                 res.update(_twice(res, "on two separate attempts"))
             res["second"] = True
             res["v2"] = True
@@ -583,7 +599,55 @@ def fetch(refresh: bool = False, max_age: int | None = None, budget: int | None 
                 save_json(_RESULTS, results)
                 print(f"  slow look {i}/{len(slow)}", flush=True)
     save_json(_RESULTS, results)
+    # a quiet look at sites that had no server on an earlier day and again tonight:
+    # dead only if, asked alone, nothing takes a connection on the web ports
+    down = [d for d, r in results.items() if r.get("why") == "no answer" and r.get("checked") == today
+            and r.get("since") and r["since"] < today]
+    print(f"  quiet look at {len(down)} sites down on an earlier day too", flush=True)
+    _TIMEOUT = 20
+    with ThreadPoolExecutor(32) as pool:
+        for i, (d, res) in enumerate(zip(down, pool.map(lambda d: _confirm(d, names.get(d)), down)), 1):
+            if res.get("why") == "no answer":
+                res.update(_twice(res, f"on {results[d]['since']} and {today}"), since=results[d]["since"])
+            res["v2"] = True
+            results[d] = res
+            if i % 2000 == 0:
+                save_json(_RESULTS, results)
+                print(f"  quiet look {i}/{len(down)}", flush=True)
+    save_json(_RESULTS, results)
     print(f"  {dict(__import__('collections').Counter(r['v'] for r in results.values()))}", flush=True)
+
+
+def _down_since(prev: dict | None) -> str | None:
+    """The first day of a run of checks on which no server answered."""
+    if prev and (prev.get("why") == "no answer"
+                 or prev.get("v") == "dead" and prev.get("why") == "unreachable"):
+        return prev.get("since") or prev.get("checked")
+    return None
+
+
+def _listening(domain: str, timeout: float = 6) -> bool:
+    """Whether any server takes a connection on a web port, at the bare name or www."""
+    for host in (domain, "www." + domain):
+        for port in (443, 80):
+            try:
+                socket.create_connection((host, port), timeout=timeout).close()
+                return True
+            except OSError:
+                continue
+    return False
+
+
+def _confirm(d: str, name: str | None) -> dict:
+    """A site with no server on two days, asked once more alone: one that takes a
+    connection gets a full check, and if it still sends no page it's left unknown."""
+    if not _listening(d):
+        return {"checked": time.strftime("%Y-%m-%d"), "v": "unreachable", "why": "no answer",
+                "ev": "nothing answered on http or https"}
+    res = _safe_check(d, name)
+    if res.get("why") == "no answer":
+        return {**res, "v": "unknown", "why": "silent", "ev": "a server takes connections but sent no page"}
+    return res
 
 
 def _twice(res: dict, when: str) -> dict:

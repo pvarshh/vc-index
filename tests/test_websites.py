@@ -74,6 +74,48 @@ class VerdictTests(unittest.TestCase):
     def test_blank_page_is_not_alive(self):
         self.assertEqual(run({HOME: (200, HOME, "<html><body></body></html>")})["v"], "unreachable")
 
+    def test_server_that_takes_the_connection_and_stalls_is_not_unreachable(self):
+        # Swatch Group's server takes the connection, then never answers this client
+        r = run({HOME: (-2, HOME, "")})
+        self.assertEqual((r["v"], r["why"]), ("unknown", "silent"))
+
+
+class TwoDayTests(unittest.TestCase):
+    """No server counts as dead only on two days, and after a quiet look agrees: the
+    same night's second try isn't independent (a big crawl drops live sites)."""
+
+    def night(self, before: dict, answers: dict, listening: set) -> dict:
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "results.json").write_text(json.dumps(before))
+        none = {"v": "unreachable", "why": "no answer", "ev": "nothing answered on http or https"}
+
+        def check(d, name=None):
+            return {"checked": websites.time.strftime("%Y-%m-%d"), **answers.get(d, none)}
+        with mock.patch.object(websites, "_RAW", tmp), mock.patch.object(websites, "_RESULTS", tmp / "results.json"), \
+             mock.patch.object(websites, "_dns", return_value="gone"), \
+             mock.patch.object(websites, "_domains", return_value={d: None for d in ("new.com", "old.com", "shy.com", "back.com")}), \
+             mock.patch.object(websites, "_safe_check", side_effect=check), \
+             mock.patch.object(websites, "_listening", side_effect=lambda d: d in listening), \
+             mock.patch("builtins.print"):
+            websites.fetch()
+        return json.loads((tmp / "results.json").read_text())
+
+    def test_first_night_without_a_server_is_not_dead(self):
+        r = self.night({}, {}, set())
+        self.assertEqual(r["new.com"]["v"], "unreachable")
+
+    def test_second_day_without_a_server_is_dead(self):
+        before = {d: {"checked": "2026-01-01", "v": "unreachable", "why": "no answer"} for d in ("old.com", "shy.com", "back.com")}
+        r = self.night(before, {"back.com": {"v": "alive"}}, {"shy.com"})
+        self.assertEqual((r["old.com"]["v"], r["old.com"]["why"]), ("dead", "unreachable"))
+        self.assertIn("2026-01-01", r["old.com"]["ev"])
+        # a server that takes connections but sends no page isn't called dead
+        self.assertEqual((r["shy.com"]["v"], r["shy.com"]["why"]), ("unknown", "silent"))
+        self.assertEqual(r["back.com"]["v"], "alive")
+        self.assertEqual(r["new.com"]["v"], "unreachable")
+
 
 class TwiceFailedTests(unittest.TestCase):
     def test_no_server_twice_is_dead(self):

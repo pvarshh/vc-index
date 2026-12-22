@@ -70,8 +70,12 @@ project collects itself:
   the like under a title that doesn't name the company (clinkle.com: "Betting
   Sites – Top-Rated Legal Online Betting Platforms"; a social casino's own
   free-play pages are its business), says it shut down, or
-  no server answers at all (bare domain and www) on two attempts, the second
-  with a 25-second timeout. A placeholder, blank or error page on one address
+  no server answers at all (bare domain and www) on two different days, the
+  second time also when asked alone. The same night's retry doesn't count: a
+  crawl of 27,000 sites missed Astronics and BioGaia, which answer when asked
+  on their own. A server that takes the connection and then sends nothing
+  (Swatch Group's, to this client) is someone's running server, not a dead
+  site. A placeholder, blank or error page on one address
   sends the check on to the others (https, http, with and without www): Emerald
   Logic's https shows a host's "Site not found" while http forwards to its new
   name. A legal name marked as in liquidation, in any of several languages
