@@ -350,3 +350,15 @@ class SubdomainTests(unittest.TestCase):
         _link_moved(uf, companies)
         self.assertEqual(uf.find("a"), uf.find("b"))
         self.assertNotEqual(uf.find("c"), uf.find("d"))
+
+
+class RegionalYearsTests(unittest.TestCase):
+    def test_a_fund_that_stopped_takes_only_dated_deals_before_then(self):
+        from vcgraph.resolve import _in_years
+        balderton = (0, 2007)  # Benchmark Capital Europe until it became Balderton
+        self.assertTrue(_in_years("2005", balderton))
+        self.assertFalse(_in_years("2019", balderton))
+        self.assertFalse(_in_years("", balderton))  # DeepL: Benchmark's own, undated
+        sequoia_china = (2005, None)
+        self.assertTrue(_in_years("", sequoia_china))
+        self.assertFalse(_in_years("2003", sequoia_china))

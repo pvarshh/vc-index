@@ -199,10 +199,11 @@ def _distinct() -> tuple[list[tuple[str, ...]], dict[str, dict[str, str]]]:
 
 
 def _regional(fclusters: dict[str, list[str]], firms: dict[str, dict],
-              firm_id: dict[str, str]) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
+              firm_id: dict[str, str]) -> tuple[dict[str, dict[str, str]], dict[str, tuple[int, int | None]]]:
     """(global brand's firm id -> {company country: its regional fund's firm id},
-    regional fund's firm id -> the year it began), from firm_distinct.json's
-    'regional' and 'regional_since' lists, for the firms the graph has."""
+    regional fund's firm id -> (the year it began taking the brand's deals, the
+    year it stopped or None)), from firm_distinct.json's 'regional',
+    'regional_since' and 'regional_until' lists, for the firms the graph has."""
     if not DISTINCT_PATH.exists():
         return {}, {}
     conf = json.loads(DISTINCT_PATH.read_text())
@@ -222,9 +223,19 @@ def _regional(fclusters: dict[str, list[str]], firms: dict[str, dict],
         for country, fund in places.items():
             if (f := by_name.get(name_key(fund))) and f != b:
                 out.setdefault(b, {})[country] = f
-    since = {by_name[name_key(fund)]: y for fund, y in conf.get("regional_since", {}).items()
-             if name_key(fund) in by_name}
-    return out, since
+    since, until = conf.get("regional_since", {}), conf.get("regional_until", {})
+    years = {by_name[name_key(f)]: (since.get(f, 0), until.get(f)) for f in {*since, *until}
+             if name_key(f) in by_name}
+    return out, years
+
+
+def _in_years(year: str, span: tuple[int, int | None]) -> bool:
+    """A deal's year within a regional fund's years: an undated deal counts only
+    for a fund that still takes the brand's deals."""
+    since, until = span
+    if not year.isdigit():
+        return until is None
+    return since <= int(year) and (until is None or int(year) < until)
 
 
 def distinct_tag(name: str | None) -> tuple[str, ...] | None:
@@ -1459,8 +1470,7 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             # Sequoia Capital's name on a Chinese company: Sequoia China's deal, once
             # there was a Sequoia China (a list of failures names its own firm)
             if (s != "curated" and fid in regional and (local := regional[fid].get(co_country.get(cid)))
-                    and not ((r.get("date") or "")[:4].isdigit()
-                             and int(r["date"][:4]) < regional_since.get(local, 0))):
+                    and _in_years((r.get("date") or "")[:4], regional_since.get(local, (0, None)))):
                 fid = local
                 stats["investments_regional"] += 1
             investments.append((fid, cid, s, r.get("date"), r.get("round_type"),

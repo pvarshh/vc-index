@@ -306,7 +306,10 @@ A global brand's bare name on a company in China, India or Southeast Asia
 means its regional fund there (the same file's `regional` list): Crunchbase
 writes "Sequoia Capital" for deals Sequoia China and Sequoia India made. Only
 deals dated after the regional fund began (`regional_since`), or undated, move,
-and never a row of the curated failure list.
+and never a row of the curated failure list. A fund that took the brand's deals
+only for a while takes dated ones from then (`regional_until`): Benchmark
+Capital Europe's became Balderton's in 2007, and Greylock's Israel and London
+team became 83North in 2015.
 Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
 domains, names and sites that a source we may share supplied. A site that
 forwards to another domain joins the company there when both have the same
