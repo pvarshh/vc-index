@@ -883,6 +883,11 @@ def _share(x: str | None) -> float | None:
     return v
 
 
+def _first_word(name: str) -> str:
+    w = re.findall(r"[a-z0-9]+", name.lower())
+    return w[0] if w else ""
+
+
 def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
              names: dict[str, str], kind: str | None) -> tuple[dict | None, str]:
     """Decide one status for a company. Returns (outcome fields or None, reason).
@@ -899,8 +904,9 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
               existed before then, is not a government, a person, the
               company's own legal entity, or (without a >= 50% share) a
               financial investor or one of several co-owners.
-    ipo:      listed on a stock exchange (P414) or an IPO event, and none of
-              the above.
+    ipo:      listed on a stock exchange (P414) or an IPO event. It comes before
+              a closure, and before an acquisition unless the acquisition's
+              date is earlier: the first exit counts.
     """
     inception = _inception(f)
     name = names.get(qid, qid)
@@ -945,6 +951,8 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
     # after the company was founded, by an organization that already existed.
     owners = [(p, s) for p in ("P127", "P749") for s in f.get(p, ()) if s.get("v", "").startswith("Q")]
     owner_targets = {s["v"] for _, s in owners}
+    undated_holders = {s["v"] for p, s in owners if p == "P127" and not _time(s.get("t"), s.get("pr"))}
+    founders = {s.get("v") for s in f.get("founder_human", ())}
     for p, s in owners:
         tq = s["v"]
         tf = facts.get(tq, {})
@@ -962,6 +970,15 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
             # Amazon set up, nor Calico under the younger Alphabet)
             o_inc = _inception(tf)
             if not f.get("founder_human") or not o_inc or _year(o_inc) >= _year(inception):
+                continue
+            # several owners and no dates: shareholders (Magic Leap's Alibaba and
+            # Google), not a parent organization. The founder's other company (The
+            # Boring Company under SpaceX, DeepSeek under High-Flyer) or a group's
+            # own unit (Bajaj Auto under Bajaj Holdings) bought nothing either
+            if (p == "P127" and len(undated_holders) > 1) or \
+                    founders & {x.get("v") for x in tf.get("founder_human", ())}:
+                continue
+            if _first_word(tlabel(tq)) == _first_word(name):
                 continue
         if cls.is_human(tf):
             continue
@@ -995,6 +1012,22 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
     url = f"https://www.wikidata.org/wiki/{qid}"
     base = {"as_of": as_of, "basis": "reported", "url": url}
 
+    def ipo(later: str = "") -> dict:
+        d = _earliest(ipo_dates)
+        ex = sorted({tlabel(s["v"]) + (f" as {s['x']}" if s.get("x") else "") for s in listed})
+        detail = ("listed on " + ", ".join(ex[:3]) + " (P414)") if ex else "initial public offering (P793)"
+        return {**base, "status": "ipo", "date": d, "detail": detail + (f"; later {later}" if later else "")}
+
+    # the first exit counts: a company listed on an exchange was listed before it
+    # went bankrupt or dissolved, and before a sale, unless the dates say otherwise
+    first_listed = _earliest(ipo_dates)
+    if (listed or ipo_dates) and (closed_events or (has_dissolved and not acq)):
+        return ipo("closed"), "listed"
+    if (listed or ipo_dates) and acq:
+        dated_acq = [a for a, _ in acq if a]
+        if not (first_listed and dated_acq and min(dated_acq) < first_listed):
+            return ipo("acquired"), "listed"
+
     if closed_events:
         d = _earliest([*(d for d, _ in closed_events), dissolved])
         kinds = sorted({k for _, k in closed_events})
@@ -1025,10 +1058,7 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
             return {**base, "status": "closed", "date": min(good) if good else None,
                     "detail": "discontinued (P2669)"}, "discontinued"
     if listed or ipo_dates:
-        d = _earliest(ipo_dates)
-        ex = sorted({tlabel(s["v"]) + (f" as {s['x']}" if s.get("x") else "") for s in listed})
-        detail = ("listed on " + ", ".join(ex[:3]) + " (P414)") if ex else "initial public offering (P793)"
-        return {**base, "status": "ipo", "date": d, "detail": detail}, "listed"
+        return ipo(), "listed"
     return None, "no_signal"
 
 

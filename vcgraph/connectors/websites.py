@@ -125,12 +125,23 @@ _SOCIAL = {"linkedin.com", "youtube.com", "facebook.com", "instagram.com", "twit
            "tiktok.com", "t.me", "pinterest.com"}
 _FRAMES = {"jotform.com", "amazonaws.com", "cloudfront.net", "typeform.com", "googleusercontent.com"}
 # a domain taken over for spam (sports streams, casinos, essays)
-_SQUAT = re.compile(r"(xoilac|casino|slot|gacor|togel|judi|sbobet|bandar|poker|betting|\bbet|essay|"
-                    r"viagra|replica|escort|porn|payday|loan)", re.I)
+# a redirect target's first label that names a gambling or spam site; not "bet"
+# or "loan" alone, which also start betterup.com and end bankloan.com
+_SQUAT = re.compile(r"(xoilac|casino|slot(?!t)|gacor|togel|judi|sbobet|bandar|poker|betting|"
+                    r"\bbet(?=\d|365|win|club|vip|online|live|slot|casino)|essay(?:service|writ|help)|"
+                    r"viagra|replica|escort|porn|payday)", re.I)
 # a page title selling gambling and the like: what a lapsed domain's buyer puts up
 _SPAM_TITLE = re.compile(r"\b(betting|casinos?|slots?|slot gacor|gambling|sportsbook|judi|togel|bandar|"
                          r"situs|sbobet|pokies|payday loans?|escorts?|essay writing|viagra|cialis|"
                          r"replica watches|bookmakers?)\b", re.I)
+# a title that offers the domain itself for sale ("Bottlenose.com is for sale",
+# "x.de - This website is for sale!"), which the page check missed when the
+# broker's page said little else
+_FOR_SALE_TITLE = re.compile(r"(\b[\w-]+\.[a-z]{2,}(?:\.[a-z]{2})?\s*(?:[-|—–:]\s*)?(?:is\s+)?(?:now\s+)?"
+                             r"(?:available\s+)?for\s+sale\b|this website is for sale|^\s*[\w.-]+\s+is\s+for\s+sale\b)", re.I)
+# a company in the business: its own site sells casino games (PLAYSTUDIOS,
+# Golden Hearts Games), where a lapsed domain's would be someone else's
+_GAMING = re.compile(r"(game|gaming|casino|bet|play|sport|fantasy|poker|lott|bingo|wager|gambl)", re.I)
 _LEAD_INS = {"today", "now", "sadly", "unfortunately", "so", "and", "but", "hi", "hello", "everyone",
              "friends", "customers", "update", "important", "announcement", "news", "notice"}
 
@@ -361,7 +372,7 @@ def check(domain: str, name: str | None = None) -> dict:
     r["final"] = final[:200]
     if host in _PARK_HOSTS or host in _RESELLERS or any(host.endswith("." + p) for p in _PARK_HOSTS):
         return {**r, "v": "dead", "why": "parked", "ev": f"redirects to {host}, a domain marketplace"}
-    if host != home_base and _SQUAT.search(host.split(".")[0]):
+    if host != home_base and _SQUAT.search(host.split(".")[0]) and not _related(domain, None, host):
         return {**r, "v": "dead", "why": "squatted", "ev": f"redirects to {host}, an unrelated spam site"}
     pm = _PARKED.search(head) or _PARKED_WEAK.search(title) or (len(text) < 1500 and _PARKED_WEAK.search(head))
     if pm:
@@ -541,9 +552,15 @@ def judge(d: str, r: dict, name: str | None) -> dict:
     the site again. A redirect checked before targets were tested for the
     company's name is judged by the target's domain alone."""
     v, why = r.get("v"), r.get("why")
-    if v == "alive" and name and _SPAM_TITLE.search(r.get("title") or ""):
+    # a redirect called spam by a rule since narrowed: judged again as a redirect
+    sq = re.match(r"redirects to (\S+), an unrelated spam site", r.get("ev") or "") if why == "squatted" else None
+    if sq and (not _SQUAT.search(sq.group(1).split(".")[0]) or _related(d, name, sq.group(1))):
+        return judge(d, {**r, "v": "moved", "why": None, "to": sq.group(1), "ev": None}, name)
+    if v == "alive" and _FOR_SALE_TITLE.search(r.get("title") or ""):
+        return {**r, "v": "dead", "why": "parked", "ev": f"the page offers the domain for sale: {r['title']}"[:300]}
+    if v == "alive" and name and _SPAM_TITLE.search(r.get("title") or "") and not _GAMING.search(name):
         from ..normalize import name_key
-        label = re.escape(d.split(".")[0])
+        label = re.escape(re.sub(r"^(get|try|join|use|go|hey)(?=[a-z]{4})", "", d.split(".")[0]))
         # Betsperts' own betting site names itself, Card Player Media's says
         # "Card Player", gig.com's "GiG Software"; "ankeena.com – slot online"
         # only repeats the domain (lower case, as an address; "Cherry.se" is a brand)
@@ -551,8 +568,10 @@ def judge(d: str, r: dict, name: str | None) -> dict:
         core = " ".join(w for w in re.findall(r"[A-Za-z0-9]+", name)
                         if w.lower() not in _GENERIC_WORDS | _LEGAL_WORDS)
         keys = {k for k in (name_key(name), name_key(core)) if len(k) >= 4}
-        if not any(k in name_key(title) for k in keys) and \
-                not (len(label) >= 3 and re.search(rf"\b{label}\b(?!\.)", title, re.I)):
+        brand = re.search(rf"\b{label}\b", title, re.I)
+        # the label as a word, or written in capitals before its TLD ("GCO.GG")
+        if not any(k in name_key(title) for k in keys) and not (len(label) >= 3 and brand and (
+                not title[brand.end():].startswith(".") or brand.group(0).isupper())):
             return {**r, "v": "dead", "why": "squatted",
                     "ev": f"the domain now serves an unrelated site: {r['title']}"[:300]}
     if v == "moved":
@@ -565,7 +584,7 @@ def judge(d: str, r: dict, name: str | None) -> dict:
             return {**r, "v": "dead", "why": "parked", "ev": f"redirects to {to}, a domain marketplace or registrar"}
         if to in _SOCIAL or to in _HOSTING_HOSTS or to in _FRAMES:
             return {**r, "v": "dead", "why": "placeholder", "ev": f"redirects to {to}"}
-        if _SQUAT.search(to.split(".")[0]):
+        if _SQUAT.search(to.split(".")[0]) and not _related(d, name, to):
             return {**r, "v": "dead", "why": "squatted", "ev": f"redirects to {to}, an unrelated spam site"}
         named = r.get("named")
         if named is True or (named is None and _related(d, name, to)):

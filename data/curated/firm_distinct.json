@@ -1,5 +1,5 @@
 {
-  "_comment": "Firms that share a name stem or a mistaken id but are different firms. 'apart': records named like one entry never merge with records named like another (a record matches the longest entry its name starts with). 'source_names': what a source's bare name means there: India-only funding data says 'Matrix Partners' and 'Sequoia Capital' for the India funds, which are separate firms (now Z47 and Peak XV).",
+  "_comment": "Firms that share a name stem or a mistaken id but are different firms. 'apart': records named like one entry never merge with records named like another (a record matches the longest entry its name starts with). 'source_names': what a source's bare name means there: India-only funding data says 'Matrix Partners' and 'Sequoia Capital' for the India funds, which are separate firms (now Z47 and Peak XV). 'regional': a global brand's bare name in any source, for a company in one of these countries, means its regional fund there: Crunchbase writes 'Sequoia Capital' for Sequoia China's and Sequoia India's deals, which those separate partnerships made.",
   "apart": [
     ["Trinity Ventures", "Trinity Capital"],
     ["Matrix Partners", "Matrix Partners India"],
@@ -12,7 +12,38 @@
       "Matrix Partners": "Matrix Partners India",
       "Matrix Partner": "Matrix Partners India",
       "Sequoia Capital": "Sequoia Capital India",
-      "Sequoia": "Sequoia Capital India"
+      "Sequoia": "Sequoia Capital India",
+      "Lightspeed Venture Partners": "Lightspeed India Partners",
+      "Lightspeed": "Lightspeed India Partners"
+    }
+  },
+  "regional": {
+    "Sequoia Capital": {
+      "CHN": "Sequoia Capital China",
+      "HKG": "Sequoia Capital China",
+      "IND": "Sequoia Capital India",
+      "SGP": "Sequoia Capital India",
+      "IDN": "Sequoia Capital India",
+      "MYS": "Sequoia Capital India",
+      "VNM": "Sequoia Capital India",
+      "PHL": "Sequoia Capital India",
+      "THA": "Sequoia Capital India"
+    },
+    "Matrix Partners": {
+      "CHN": "Matrix Partners China",
+      "HKG": "Matrix Partners China",
+      "IND": "Matrix Partners India"
+    },
+    "Lightspeed Venture Partners": {
+      "CHN": "Lightspeed China Partners",
+      "HKG": "Lightspeed China Partners",
+      "IND": "Lightspeed India Partners",
+      "SGP": "Lightspeed India Partners",
+      "IDN": "Lightspeed India Partners",
+      "MYS": "Lightspeed India Partners",
+      "VNM": "Lightspeed India Partners",
+      "PHL": "Lightspeed India Partners",
+      "THA": "Lightspeed India Partners"
     }
   }
 }

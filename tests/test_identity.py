@@ -415,9 +415,14 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(resolve_status(outs, None, LISTINGS)["status"], "acquired")
 
     def test_a_dated_event_outranks_undated_ones(self):
-        # 23andMe: dated bankruptcy beats an undated IPO marker
-        outs = [out("wikidata", "closed", date="2025-03-23"), out("gv", "ipo", as_of="2026-12-16")]
+        # an undated sale on a firm's page loses to a dated closure
+        outs = [out("wikidata", "closed", date="2015-03-23"), out("gv", "acquired", as_of="2026-12-16")]
         self.assertEqual(resolve_status(outs, None, LISTINGS)["status"], "closed")
+
+    def test_an_undated_listing_came_before_a_closure(self):
+        # 23andMe: listed in 2021 (GV gives no date), bankrupt in 2025: the first exit counts
+        outs = [out("wikidata", "closed", date="2025-03-23"), out("gv", "ipo", as_of="2026-12-16")]
+        self.assertEqual(resolve_status(outs, None, LISTINGS)["status"], "ipo")
 
     def test_neotract_closure_outlived_then_acquired(self):
         outs = [out("crunchbase2015", "closed", as_of="2015-12-04"),

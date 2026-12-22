@@ -61,9 +61,11 @@ project collects itself:
   connectors, whose data isn't redistributed.
 - **Our website check** (`websites`): we visit every company's domain. Dead
   means the domain no longer resolves, is parked or for sale, shows only a
-  hosting placeholder or a Cloudflare "origin gone" page, now sells gambling or
+  hosting placeholder or a Cloudflare "origin gone" page, offers the domain
+  for sale in its title ("Bottlenose.com is for sale"), now sells gambling or
   the like under a title that doesn't name the company (clinkle.com: "Betting
-  Sites – Top-Rated Legal Online Betting Platforms"), says it shut down, or
+  Sites – Top-Rated Legal Online Betting Platforms"; a games or betting
+  company's own casino pages are its business), says it shut down, or
   no server answers at all (bare domain and www) on two attempts, the second
   with a 25-second timeout. A notice counts only when the company is its
   subject ("Acme is shutting down", "We've been acquired"), not "attack
@@ -285,15 +287,33 @@ fall back to normalized name + country under the same rule. Firms also merge
 on normalized name, plus `data/curated/firm_aliases.json`; firms listed in
 `data/curated/firm_distinct.json` (Trinity Ventures and Trinity Capital, Matrix
 Partners and Matrix Partners India) never merge, whatever rule would join them.
+A global brand's bare name on a company in China, India or Southeast Asia
+means its regional fund there (the same file's `regional` list): Crunchbase
+writes "Sequoia Capital" for deals Sequoia China and Sequoia India made.
 Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
 domains, names and sites that a source we may share supplied. A site that
 forwards to another domain joins the company there when both have the same
 name (notion.so to notion.com, lyft.me to lyft.com); a forward to a different
-name, usually a sale or a rename, joins nothing.
+name, usually a sale or a rename, joins nothing. Neither a forward nor a match
+on a name alone joins companies of two eras: one that had exited or closed
+more than a year before the other was founded or first raised money
+(branch.com, Branch Media's until Facebook bought it in 2014, now forwards to
+Branch Insurance, founded 2017).
 
 **Outcomes.** A company's status is its earliest reported terminal event (IPO,
 acquisition, closure) across sources; otherwise an inferred "presumed closed"
 unless a later source shows it alive; otherwise its latest "operating" record.
+Where the dates can't say which came first:
+- A year-only date is no earlier than a full one in that year, and there an
+  exit outranks a closure ("2013" against Apple's 2013-11-24 purchase of
+  PrimeSense).
+- A merger with a blank-check company (SPAC) is the company's listing.
+- A listing no source dates came before a closure (23andMe listed in 2021 and
+  went bankrupt in 2025), before a merger, and before a sale only fliar records.
+- A product's discontinuation followed a sale no source dates (Musical.ly).
+- A deal fliar saw only announced, with a reported closure after it and no
+  other source recording the sale, never completed (Builder.ai).
+
 Later records can set a reported event aside:
 - A closure the company outlived: an equity round or grant dated after the end
   of the period the closure's date names, or a Form D filed more than a year
@@ -310,16 +330,34 @@ Later records can set a reported event aside:
   the company's listed valuation: fliar files minority stakes and namesakes'
   deals as purchases (an audit found 17 of 27 such unicorn "acquisitions"
   wrong: NVIDIA's stake in Revolut, Prosus's in Rapido).
+- An IPO or sale dated over a year before the company's first seed, angel or
+  accelerator round, which is a namesake's (a 1983 IPO on a 2023 Y Combinator
+  company). A firm's page labelling its own stake "seed" doesn't date that
+  round: a16z files its 2022 stake in CCP Games, sold in 2018, under seed.
+- An owner Wikidata gives no start date for, when a unicorn list or a U.S.
+  exchange carries the company as its own (The Boring Company, "owned by"
+  SpaceX). Such an owner counts at all only if it existed before the company,
+  people founded the company, it is the company's only undated owner, it shares
+  no founder with it, and its name doesn't start like the company's (Bajaj
+  Holdings and Bajaj Auto).
 
 A company that trades on a U.S. exchange today, by SEC's list of listed
-companies, is alive whatever its old domain shows; when Ritter's IPO list holds
-the same ticker under the same name, that IPO and its date are its exit. A firm
-whose first recorded round in a company came after the company went public or
-was sold holds no startup there, and the holding is left out.
+companies, is alive whatever its old domain shows (an OTC quote says nothing:
+shells and bankrupt companies are quoted there). When Ritter's IPO list holds
+the same ticker under a name that agrees, that IPO and its date are its exit,
+unless the IPO is older than the company's SEC number: tickers are reused, and
+COGT, Cogent Inc's in 2004, is Cogent Biosciences' (once Unum Therapeutics)
+today. A firm whose first dated round in a company came after the company
+went public or was sold holds no startup there, and the holding is left out; a
+date that only says when a firm's page or a Form D first showed the stake
+doesn't count for this. When a firm holds two records of one name, one dead
+and one alive or exited (skyd.io and skydio.com), the dead one is the same
+company's old domain and is left out.
 
 ## The index
 
-A holding is one firm in one company, dated by the firm's first round there.
+A holding is one firm in one company, dated by the earliest date any source
+gives for the firm's stake there.
 Its expected chance of dying is the share of all holdings, across every
 investor, that died after entering at the same stage in the same year, scaled
 by a per-country factor for how completely deaths get recorded there. A firm's

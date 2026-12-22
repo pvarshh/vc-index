@@ -242,6 +242,13 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
     counted_ev: dict[tuple[str, str], set[bool]] = defaultdict(set)  # is each counted row a board seat?
     page_now: set[tuple[str, str]] = set()
     page_then: set[tuple[str, str]] = set()
+    # the firm's earliest dated round: a page's listing or a Form D board seat is
+    # dated when someone first saw it, which can be years after the deal
+    dealt: dict[tuple[str, str], str] = {}
+    # the holding's year is the earliest date any source gives, whichever kind of
+    # source decides whether it is counted
+    since: dict[tuple[str, str], str] = {}
+    since_open: dict[tuple[str, str], str] = {}
     stage_rank = {"seed": 0, "series_a": 1, "venture_unlabeled": 2, "series_b": 3,
                   "series_c_plus": 4, "late": 5, "debt": 6, "grant": 7, "other": 8}
     for fid, cid, src, date, rtype, rcode, rkey in db.execute(
@@ -256,6 +263,12 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
             (page_then if rkey == "listed:then" else page_now).add((fid, cid))
         if prov < 2:
             counted_ev[(fid, cid)].add(bool(rkey) and rkey.startswith(BOARD_KEYS))
+        if date and not (rkey and rkey.startswith(("listed:", *BOARD_KEYS))):
+            dealt[(fid, cid)] = min(date, dealt.get((fid, cid), date))
+        if date:
+            since[(fid, cid)] = min(date, since.get((fid, cid), date))
+            if src not in NOT_REDISTRIBUTED:
+                since_open[(fid, cid)] = min(date, since_open.get((fid, cid), date))
         key = (prov, date or "9999", stage_rank.get(st, 9))
         cur = first.get((fid, cid))
         if cur is None or key < cur[0]:
@@ -281,15 +294,25 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
         keep = min(cids, key=lambda c: (first[(fid, c)][0][0] == 2, (fid, c) in board_only,
                                         first[(fid, c)][1] or "9999", c))
         drop |= {(fid, c) for c in cids if c != keep and (fid, c) in board_only}
+        # one company under its old and new domain (skyd.io, skydio.com): the
+        # record whose site lives or that exited is the firm's company, and the
+        # other's dead domain is no death
+        fine = [c for c in cids if status.get(c, ("operating",))[0] in ("ipo", "acquired") or c in live]
+        if fine:
+            drop |= {(fid, c) for c in cids if c not in fine
+                     and status.get(c, ("operating",))[0] in ("closed", "presumed_closed")}
     out: dict[str, list[Holding]] = defaultdict(list)
     for (fid, cid), ((prov, _, _), date, st) in first.items():
         if (fid, cid) in drop:
             continue
         s, rs = status.get(cid, ("operating", None))
+        date = since.get((fid, cid), date)
         year = int(date[:4]) if date else None
-        if year and cid in exited and year > exited[cid] and s in ("ipo", "acquired"):
+        bought = dealt.get((fid, cid), "")
+        if bought[:4].isdigit() and cid in exited and int(bought[:4]) > exited[cid] and s in ("ipo", "acquired"):
             continue
         _, odate, ost = first_open.get((fid, cid), (None, None, None))
+        odate = since_open.get((fid, cid), odate)
         out[fid].append(Holding(cid, year, st, s, rs, country.get(cid),
                                 tracked.get(cid, "untracked"), cid in checkable, prov < 2,
                                 (fid, cid) in page_now, (fid, cid) in page_then and (fid, cid) not in page_now,

@@ -197,6 +197,31 @@ def _distinct() -> tuple[list[tuple[str, ...]], dict[str, dict[str, str]]]:
     return sorted(names, key=len, reverse=True), raw.get("source_names", {})
 
 
+def _regional(fclusters: dict[str, list[str]], firms: dict[str, dict],
+              firm_id: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Global brand's firm id -> {company country: its regional fund's firm id},
+    from firm_distinct.json's 'regional' list, for the firms the graph has."""
+    if not DISTINCT_PATH.exists():
+        return {}
+    raw = json.loads(DISTINCT_PATH.read_text()).get("regional", {})
+    size: dict[str, int] = {}
+    by_name: dict[str, str] = {}
+    for nodes in fclusters.values():
+        fid = firm_id[nodes[0]]
+        for n in nodes:
+            k = name_key(firms[n].get("name") or "")
+            if k and len(nodes) > size.get(k, 0):
+                size[k], by_name[k] = len(nodes), fid
+    out: dict[str, dict[str, str]] = {}
+    for brand, places in raw.items():
+        if not (b := by_name.get(name_key(brand))):
+            continue
+        for country, fund in places.items():
+            if (f := by_name.get(name_key(fund))) and f != b:
+                out.setdefault(b, {})[country] = f
+    return out
+
+
 def distinct_tag(name: str | None) -> tuple[str, ...] | None:
     """Which of the firms that must stay apart a name is: the longest listed name
     it starts with ('Matrix Partners India Management' -> Matrix Partners India)."""
@@ -492,16 +517,73 @@ def _one_word(name: str, key: str, words: set[str] | None) -> bool:
     return len(re.findall(r"[a-z0-9]+", name.lower())) < 2 and (words is None or key in words)
 
 
-def _link_name_only(uf: UnionFind, companies: dict[str, dict]) -> int:
+Span = tuple[str | None, str | None]  # (first sign of the company, its first exit or closure)
+
+
+def company_eras(sources: list[str], companies: dict[str, dict]) -> dict[str, Span]:
+    """Record -> when its company first shows (founding year, or its earliest
+    dated early round: grants and later rounds also go to public companies) and
+    when it ended (its earliest dated, reported exit or closure), from the
+    staged records."""
+    began: dict[str, str] = {n: f"{r['founded']:04d}" for n, r in companies.items()
+                             if isinstance(r.get("founded"), int) and r["founded"] > 0}
+    ended: dict[str, str] = {}
+    for s in sources:
+        for r in read_staging(s, "investment"):
+            d = r.get("date") or ""
+            if d[:4].isdigit() and r.get("round_type") in EARLY_ROUNDS | {"series_a"} \
+                    and not (r.get("round_key") or "").startswith("listed:"):
+                n = _node(s, r["company_key"])
+                if n in companies and d < began.get(n, "9999"):
+                    began[n] = d
+        for o in read_staging(s, "outcome"):
+            # an event's own date: a snapshot's ("closed" by Crunchbase's 2015
+            # export) says only that it had happened by then
+            if o.get("status") in TERMINAL and o.get("basis") == "reported":
+                w = o.get("date") or ""
+                n = _node(s, o["company_key"])
+                if w[:4].isdigit() and n in companies and w < ended.get(n, "9999"):
+                    ended[n] = w
+    return {n: (began.get(n), ended.get(n)) for n in began.keys() | ended.keys()}
+
+
+def _spans(uf: UnionFind, eras: dict[str, Span]) -> dict[str, Span]:
+    out: dict[str, Span] = {}
+    for n, sp in eras.items():
+        r = uf.find(n)
+        out[r] = _join_span(out.get(r), sp)
+    return out
+
+
+def _join_span(a: Span | None, b: Span | None) -> Span:
+    if not a or not b:
+        return a or b or (None, None)
+    return (min(filter(None, (a[0], b[0])), default=None), min(filter(None, (a[1], b[1])), default=None))
+
+
+def _apart(a: Span | None, b: Span | None) -> bool:
+    """Two eras: one company had exited or closed over a year before the other's
+    first round or founding (Branch Media, bought by Facebook in 2014, and Branch
+    Insurance, founded 2017, whose site branch.com now forwards to)."""
+    for (_, e1), (b2, _) in ((a or (None, None), b or (None, None)), (b or (None, None), a or (None, None))):
+        if e1 and b2 and int(e1[:4]) < int(b2[:4]) - 1:
+            return True
+    return False
+
+
+def _link_name_only(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span] | None = None) -> int:
     """Name alone, for distinctive names: joins a firm's portfolio-page record (a
     domain, no country) with a dataset's record of the same company that has no
     domain ('Acopia Networks', acquired, in Crunchbase). Only when exactly one
     record cluster with that name has a domain (one only Wikidata gives doesn't
-    count), and no two clusters' known countries are disjoint."""
+    count), and no two clusters' known countries are disjoint. A cluster from
+    another era than the one with the domain stays out (`_apart`)."""
     words = _dictionary()
+    spans = _spans(uf, eras or {})
     # a domain only Wikidata gives (contacts.com for 1-800 Contacts, towerjazz.com
     # for Tower Semiconductor) is no rival: the item is the same notable company
     has_domain = {uf.find(n) for n, r in companies.items() if r.get("domain") and r["source"] != "wikidata"}
+    wd_domain = {uf.find(n) for n, r in companies.items() if r.get("domain") and r["source"] == "wikidata"}
     groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for n, r in companies.items():
         nm = r.get("name") or ""
@@ -525,19 +607,29 @@ def _link_name_only(uf: UnionFind, companies: dict[str, dict]) -> int:
         sets = [v for v in by_root.values() if v]
         if any(not (x & y) for i, x in enumerate(sets) for y in sets[i + 1:]):
             continue
-        keep[k] = m
+        anchor = (roots & has_domain).pop()
+        m = [(s, n) for s, n in m if not _apart(spans.get(uf.find(n)), spans.get(anchor))]
+        # an item with a site of its own joins only where a country says it is the
+        # same company: Civitas the French association (civitas-international.org)
+        # is not playcivitas.io's game studio
+        m = [(s, n) for s, n in m if uf.find(n) not in wd_domain - has_domain
+             or by_root.get(uf.find(n), set()) & by_root.get(anchor, set())]
+        if len({uf.find(n) for _, n in m}) >= 2:
+            keep[k] = m
     return _link_unambiguous(uf, keep)
 
 
 _DOMAINISH = re.compile(r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}", re.I)
 
 
-def _link_moved(uf: UnionFind, companies: dict[str, dict]) -> int:
+def _link_moved(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span] | None = None) -> int:
     """A site that forwards to another domain is the same company when the
     record holding that domain has the same name: notion.so -> notion.com,
     airnbnb.com -> airbnb.com, lyft.me -> lyft.com. A forward to a different
     name (a sale, a rename), or to a record holding other names too, decides
-    nothing here."""
+    nothing here, nor does one to a company of another era: a dead company's
+    domain bought by a namesake (`_apart`)."""
+    spans = _spans(uf, eras or {})
     by_domain: dict[str, set[str]] = defaultdict(set)
     for n, r in companies.items():
         if d := (r.get("domain") or (r.get("ids") or {}).get("domain")):
@@ -562,9 +654,12 @@ def _link_moved(uf: UnionFind, companies: dict[str, dict]) -> int:
         # a namesake (zoom.com, once ZOOM Technologies) joins nothing
         if a == b or not na or not nb or not (na <= nb or nb <= na):
             continue
+        if _apart(spans.get(a), spans.get(b)):
+            continue
         uf.union(a, b)
         root = uf.find(a)
         names[root] = names.pop(a, set()) | names.pop(b, set())
+        spans[root] = _join_span(spans.pop(a, None), spans.pop(b, None))
         links += 1
     return links
 
@@ -805,7 +900,10 @@ def sign_of_life(investments: list[tuple], outcomes: list[dict]) -> Life | None:
                 or (rtype or "") in NOT_LIFE:
             continue
         dated.add((_year_before(date) if src == "sec_form_d" else date, src))
-        if rtype in EARLY_ROUNDS and src != "fliar":  # fliar joins namesakes' seed rounds by name
+        # fliar joins namesakes' seed rounds by name; a firm's own page labels its
+        # stake by its fund ("seed" for a16z's 2022 stake in CCP Games), save for
+        # an accelerator's batch
+        if rtype in EARLY_ROUNDS and src != "fliar" and (src not in _listings() or rtype == "accelerator"):
             early.append(date)
     for o in outcomes:
         if o["status"] == "operating" and o["basis"] == "reported" and o.get("as_of") \
@@ -841,6 +939,11 @@ def superseded(o: dict, outs: list[dict], life: str | None) -> bool:
     recorded as a purchase, a spin-out) from a source that also recorded the
     company before it: rounds that only start years later are a namesake's."""
     w = _when(o) or (o.get("as_of") if o["status"] == "closed" else None)
+    if not w and o["status"] == "acquired" and "(no start date)" in (o.get("detail") or ""):
+        # Wikidata's owner with no date: a unicorn list or an exchange carries the
+        # company as its own today (The Boring Company "owned by" SpaceX)
+        return any(x.get("source") == "cbinsights_unicorns" and x["status"] == "operating"
+                   or x.get("source") == "sec_tickers" for x in outs)
     if not w or o["basis"] != "reported" or len(w) < 4:
         return False
     end = _end(w)
@@ -857,8 +960,8 @@ def superseded(o: dict, outs: list[dict], life: str | None) -> bool:
     if any(x["status"] == "ipo" and x["basis"] == "reported" and (_when(x) or "") > end for x in outs):
         return True
     # on a unicorn list, or trading under its own SEC number, well after the deal
-    return any(x.get("source") in ("cbinsights_unicorns", "sec_tickers") and x["status"] == "operating"
-               and (x.get("as_of") or "") > lim for x in outs)
+    return any((x.get("source") == "cbinsights_unicorns" and x["status"] == "operating"
+                or x.get("source") == "sec_tickers") and (x.get("as_of") or "") > lim for x in outs)
 
 
 _PRICE = re.compile(r"\bfor ([\d,]+(?:\.\d+)?) USD\b")
@@ -895,6 +998,50 @@ def unconfirmed_stake(o: dict, outs: list[dict]) -> bool:
     return not (price and values and float(price.group(1).replace(",", "")) >= max(values) / 2)
 
 
+# a merger with a blank-check company: how the company listed, not a sale
+_SPAC = re.compile(r"^merger by [^()]*\bacquisition\b|special purpose acquisition|\bspac\b", re.I)
+
+
+def _first_exit(dated: list[dict], terminal: list[dict]) -> dict:
+    """The earliest dated terminal event, read with what the dates can't say.
+    - A year-only date shares its year with a full one: "2013" is no earlier
+      than "2013-07-18", so there an exit outranks a closure.
+    - A SPAC merger is the company's listing.
+    - A listing no source dates came before a closure (a company doesn't list
+      after it shuts down: 23andMe), before a merger (ChargePoint's with
+      Switchback), and before a sale only fliar records, which files stake
+      purchases in listed companies as acquisitions (SpiceJet).
+    - A closure that is a product's discontinuation followed a sale no source
+      dates (Musical.ly, bought by ByteDance, its app retired a year later).
+    - A deal fliar only saw announced, with a reported closure after it and no
+      other source recording the sale, never completed (Builder.ai)."""
+    first = min(dated, key=lambda o: (_when(o), TERMINAL.index(o["status"])))
+    w = _when(first)
+    for o in sorted(dated, key=lambda o: (TERMINAL.index(o["status"]), _when(o))):
+        wo = _when(o)
+        if TERMINAL.index(o["status"]) < TERMINAL.index(first["status"]) and (wo.startswith(w) or w.startswith(wo)):
+            first, w = o, wo
+            break
+    detail = first.get("detail") or ""
+    if first["status"] == "acquired" and _SPAC.search(detail):
+        return {**first, "status": "ipo"}
+    undated = [o for o in terminal if not _when(o)]
+    listed = [o for o in undated if o["status"] == "ipo"]
+    fliar_only = first["status"] == "acquired" and first.get("source") == "fliar" and not any(
+        o["status"] == "acquired" and o.get("source") != "fliar" for o in terminal)
+    if listed and (first["status"] == "closed" or detail.startswith("merger by") or fliar_only):
+        return min(listed, key=lambda o: o.get("as_of") or "")
+    sold = [o for o in undated if o["status"] == "acquired"]
+    if first["status"] == "closed" and "discontinued (P2669)" in detail and sold:
+        return min(sold, key=lambda o: o.get("as_of") or "")
+    if first["status"] == "acquired" and first.get("source") == "fliar" and "(announced)" in detail \
+            and not any(o["status"] == "acquired" and o.get("source") != "fliar" for o in terminal):
+        later = [o for o in dated if o["status"] == "closed" and _when(o) > w]
+        if later:
+            return min(later, key=_when)
+    return first
+
+
 def resolve_status(outs: list[dict], alive_after: str | None = None,
                    listings: frozenset[str] | set[str] | None = None) -> dict | None:
     """Pick one status for a company from all its outcome records.
@@ -903,9 +1050,9 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
       acquisition only fliar records (`unconfirmed_stake`), and an exit dated
       before the company's first seed round (`before_start`).
     - Reported terminal events (ipo, acquired, closed) win. Dated events go by
-      date, earliest first; a dated event outranks an undated one; among undated
-      ones an exit outranks a closure notice (a site that says "we have shut
-      down" after an acquisition).
+      date, earliest first (see `_first_exit` for what the dates can't say); a
+      dated event outranks an undated one; among undated ones an exit outranks a
+      closure notice (a site that says "we have shut down" after an acquisition).
     - Otherwise a presumed death (our website check, the DNS check) stands unless
       a live site on any of its domains, or later evidence that isn't a firm's own
       listing, says otherwise. A redirect is no verdict either way."""
@@ -917,7 +1064,7 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
     if terminal:
         dated = [o for o in terminal if _when(o)]
         if dated:
-            return min(dated, key=lambda o: (_when(o), TERMINAL.index(o["status"])))
+            return _first_exit(dated, terminal)
         return min(terminal, key=lambda o: (TERMINAL.index(o["status"]), o.get("as_of") or ""))
     listings = _listings() if listings is None else listings
     operating = [o for o in outs if o["status"] == "operating"]
@@ -1022,7 +1169,8 @@ def _plain_filer(members: list[tuple[str, str]], companies: dict[str, dict]) -> 
     return out
 
 
-def link_companies(companies: dict[str, dict], stats: Counter | None = None) -> UnionFind:
+def link_companies(companies: dict[str, dict], stats: Counter | None = None,
+                   eras: dict[str, Span] | None = None) -> UnionFind:
     """Every company-merging rule in order: shared ids (a domain passed on to a new
     company excepted), then name and country, then name alone."""
     stats = stats if stats is not None else Counter()
@@ -1063,10 +1211,29 @@ def link_companies(companies: dict[str, dict], stats: Counter | None = None) -> 
     groups = {k: _plain_filer(m, companies) for k, m in groups.items()
               if len({cuf.find(n) for _, n in m if cuf.find(n) in has_domain}) <= 1}
     stats["company_links_name"] = _link_unambiguous(cuf, groups)
-    stats["company_links_name_only"] = _link_name_only(cuf, companies)
-    stats["company_links_moved"] = _link_moved(cuf, companies)
+    stats["company_links_name_only"] = _link_name_only(cuf, companies, eras)
+    stats["company_links_moved"] = _link_moved(cuf, companies, eras)
 
     return cuf
+
+
+_HOST = re.compile(r"[a-z0-9.-]+")
+
+
+def _clean_domains(r: dict) -> dict:
+    """A record whose source wrote its domain as found (" flettexchange.com",
+    "airsage.com%20"), with the domain normalized."""
+    d, ids = r.get("domain"), r.get("ids") or {}
+    bad_id = isinstance(ids.get("domain"), str) and not _HOST.fullmatch(ids["domain"])
+    if (isinstance(d, str) and not _HOST.fullmatch(d)) or bad_id:
+        r = {**r}
+        if isinstance(d, str) and not _HOST.fullmatch(d):
+            r["domain"] = domain(d)
+        if bad_id:
+            r["ids"] = {**ids, "domain": domain(ids["domain"])}
+            if not r["ids"]["domain"]:
+                del r["ids"]["domain"]
+    return r
 
 
 def build(db_path: Path = DB_PATH) -> dict[str, int]:
@@ -1087,9 +1254,9 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     companies: dict[str, dict] = {}
     for s in sources:
         for r in read_staging(s, "company"):
-            companies[_node(s, r["key"])] = r
+            companies[_node(s, r["key"])] = _clean_domains(r)
     stats: Counter = Counter()
-    cuf = link_companies(companies, stats)
+    cuf = link_companies(companies, stats, company_eras(sources, companies))
     clusters: dict[str, list[str]] = defaultdict(list)
     for n in companies:
         clusters[cuf.find(n)].append(n)
@@ -1154,6 +1321,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     track = firstseen.tracked_sources()
     # dated public records of each company's activity, for sign_of_life
     activity: dict[str, list[tuple]] = defaultdict(list)
+    regional = _regional(fclusters, firms, firm_id)
+    co_country = {row[0]: row[3] for row in company_rows}
     for s in sources:
         rows = list(read_staging(s, "investment"))
         if s in track:
@@ -1166,6 +1335,9 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             if not fid or not cid:
                 missing[s] += 1
                 continue
+            if fid in regional and (local := regional[fid].get(co_country.get(cid))):
+                fid = local  # Sequoia Capital's name on a Chinese company: Sequoia China's deal
+                stats["investments_regional"] += 1
             investments.append((fid, cid, s, r.get("date"), r.get("round_type"),
                                 r.get("round_code"), r.get("round_amount_usd"),
                                 r.get("round_key"), 1 if r.get("lead") else None))

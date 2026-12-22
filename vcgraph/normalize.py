@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 # A legal form at the end of a name, with the punctuation around it ('..., L.L.C.',
 # ' Co., Ltd'). Only at the end: 'KK Fund', 'Ag Fund' and 'Company Ventures' are names.
@@ -131,15 +131,20 @@ def domain(url: str | None) -> str | None:
     Returns None for empty input and for hosts shared by many companies."""
     if not url:
         return None
-    u = url.strip()
+    # a link as pages write them: "%20stardust.gg", "airsage.com%20",
+    # "dreamlines.de ; http", "ascendhit,com"
+    u = unquote(url).strip().strip(",;")
+    u = re.split(r"[\s;]+|,(?=\s|$)", u)[0] if u else u
     if not u:
         return None
     if "://" not in u:
         u = "http://" + u
     try:
-        host = (urlsplit(u).hostname or "").lower().rstrip(".")
+        host = (urlsplit(u).hostname or "").lower().rstrip(".").strip(",")
     except ValueError:
         return None
+    if "." not in host and host.count(",") == 1:
+        host = host.replace(",", ".")
     if not host or "." not in host:
         return None
     for prefix in ("www.", "www2.", "m."):
