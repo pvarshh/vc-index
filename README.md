@@ -74,9 +74,11 @@ project collects itself:
   no server answers at all (bare domain and www) on two different days, the
   second time also when asked alone. The same night's retry doesn't count: a
   crawl of 27,000 sites missed Astronics and BioGaia, which answer when asked
-  on their own. A server that takes the connection and then sends nothing
-  (Swatch Group's, to this client) is someone's running server, not a dead
-  site. A placeholder, blank or error page on one address
+  on their own. That second check is dropped when this machine is offline or
+  its resolver can't look the name up. A server that takes the connection and
+  then sends nothing on every address (Swatch Group's, to this client) is
+  someone's running server, not a dead site. A forward to another site whose
+  server then fails is still a move (brazen.com to radancy.com). A placeholder, blank or error page on one address
   sends the check on to the others (https, http, with and without www): Emerald
   Logic's https shows a host's "Site not found" while http forwards to its new
   name. A legal name marked as in liquidation, in any of several languages
@@ -310,10 +312,11 @@ they drive matching.
 **Matching.** Records from different sources merge when they share an
 identifier that is unambiguous within each source (a domain used by two
 companies in one source links neither). Companies without a shared identifier
-fall back to normalized name + country under the same rule, except a record
-founded over ten years apart from the one with a site, in another city (Visio
-of Seattle, 1989, is not Austin's Visio lender of 2011; a Form D's year is a
-filer's incorporation and doesn't count). Firms also merge
+fall back to normalized name + country under the same rule, except a cluster
+each of whose founding years and cities is over ten years and a city away from
+those of the one with a site (Visio of Seattle, 1989, is not Austin's Visio
+lender of 2011; a Form D's year is a filer's incorporation and doesn't count;
+"New York City" is New York). Firms also merge
 on normalized name, plus `data/curated/firm_aliases.json`; firms listed in
 `data/curated/firm_distinct.json` (Trinity Ventures and Trinity Capital, Matrix
 Partners and Matrix Partners India) never merge, whatever rule would join them.
@@ -324,9 +327,10 @@ deals dated after the regional fund began (`regional_since`), or undated, move,
 and never a row of the curated failure list. A fund that took the brand's deals
 only for a while takes dated ones from then (`regional_until`): Benchmark
 Capital Europe's became Balderton's in 2007, and Greylock's Israel and London
-team became 83North in 2015. A company any source places in the US keeps the
-brand's own deal, whatever country another record gives it (uShip, of Austin,
-stays Benchmark's though a 2015 record says the Netherlands).
+team became 83North in 2015. A company most of whose records place it in the
+US keeps the brand's own deal (uShip, of Austin, stays Benchmark's though a
+2015 record says the Netherlands); one US record against a foreign one doesn't
+(iYogi, of Gurgaon, which a 2013 record puts in New York).
 Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
 domains, names and sites that a source we may share supplied. A site that
 forwards to another domain joins the company there when both have the same
@@ -344,7 +348,12 @@ apart. A name under six letters must be the whole name less its legal form
 (Merus BV is Merus; HBO & Company is not HBO). One ordinary word joins only a
 company with a site of its own, a coined spelling (PathoGenesis) or the same
 founding year (Interleaf, 1981). Trade words alone ("Automotive Industries")
-need the same founding year: Ritter's 1961 maker isn't Israel's of 1966. A
+need founding years at most a year apart: Ritter's 1961 maker isn't Israel's
+of 1966. No listing joins a company whose every site is on a domain the public
+could register only later (.co, .io, .app: alteonenergy.co is not Alteon's,
+listed in 1991) unless Wikidata names it, or on another country's domain when
+no record dates the company (insigniafinancial.com.au, known from one firm
+page, is not the Insignia Financial listed in 1993). A
 company known only from firm pages takes no listing from before 2005, since
 those pages are recent and their Inference is inference.ai, not the Inference
 listed in 1995. An SBIR grantee joins only by a name that says more than its

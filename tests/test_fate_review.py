@@ -490,7 +490,7 @@ class ListedJoinLimitTests(unittest.TestCase):
                      leaf: {"name": "Interleaf", "founded": 1981, "source": "ritter_ipo"},
                      "wd\x1fleaf": {"name": "Interleaf", "founded": 1981, "source": "wikidata"},
                      merus: {"name": "Merus BV", "founded": 2003, "source": "ritter_ipo"},
-                     "cb\x1fmerus": {"name": "Merus", "domain": "merus.nl", "source": "cb"},
+                     "cb\x1fmerus": {"name": "Merus", "domain": "merus.nl", "founded": 2003, "source": "cb"},
                      coll: {"name": "COLLAGEN", "founded": 1975, "source": "ritter_ipo"},
                      "sbir\x1fcoll": {"name": "Collagen Corp", "city": "Palo Alto", "source": "sbir"}}
         eras = {"wd\x1fleaf": ("1981", None), "cb\x1fmerus": ("2003", None)}
@@ -519,6 +519,33 @@ class ListedJoinLimitTests(unittest.TestCase):
         self.assertNotEqual(uf.find("portfolios\x1finference.ai"), uf.find(inf))  # a page of today, a 1995 listing
         self.assertEqual(uf.find("portfolios\x1finnovage.com"), uf.find(inno))
         self.assertNotEqual(uf.find("wd\x1fauto"), uf.find(auto))  # trade words, founded five years apart
+
+    def test_sites_the_listed_company_could_not_have_had(self):
+        alteon = "ritter_ipo\x1f1991-11-01:alteon"
+        insig = "ritter_ipo\x1f1993-10-13:insigniafinancial"
+        bank = "ritter_ipo\x1f1993-04-01:bancfirst"
+        merus = "ritter_ipo\x1f2016-05-19:merus"
+        companies = {alteon: {"name": "Alteon", "founded": 1986, "source": "ritter_ipo"},
+                     "portfolios\x1falteon": {"name": "Alteon", "domain": "alteonenergy.co", "source": "portfolios"},
+                     insig: {"name": "Insignia Financial", "founded": 1991, "source": "ritter_ipo"},
+                     "portfolios\x1finsig": {"name": "Insignia Financial", "domain": "insigniafinancial.com.au",
+                                              "source": "portfolios"},
+                     bank: {"name": "BancFirst", "founded": 1984, "source": "ritter_ipo"},
+                     "wd\x1fbank": {"name": "BancFirst", "domain": "bancfirst.bank", "founded": 1966, "source": "wikidata"},
+                     merus: {"name": "Merus", "founded": 2003, "source": "ritter_ipo"},
+                     "cb\x1fmerus": {"name": "Merus", "domain": "merus.nl", "founded": 2003, "source": "crunchbase2013"}}
+        from vcgraph.resolve import UnionFind, _link_name_only
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        _link_name_only(uf, companies, {})
+        for listing, other in ((alteon, "portfolios\x1falteon"), (insig, "portfolios\x1finsig")):
+            self.assertNotEqual(uf.find(other), uf.find(listing))
+            uf = self._run(companies, {listing}, {}, {})
+            self.assertNotEqual(uf.find(other), uf.find(listing))
+        uf = self._run(companies, {bank, merus}, {"cb\x1fmerus": ("2003", None)}, {})
+        self.assertEqual(uf.find("wd\x1fbank"), uf.find(bank))    # Wikidata names its later site
+        self.assertEqual(uf.find("cb\x1fmerus"), uf.find(merus))  # a dated record places it abroad
 
 
 class HiddenLabelTests(unittest.TestCase):

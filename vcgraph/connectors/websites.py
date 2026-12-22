@@ -19,6 +19,7 @@ Run after the connectors that stage company domains (ORDER puts it last).
 
 from __future__ import annotations
 
+import errno
 import html as _html
 import json
 import os
@@ -321,35 +322,61 @@ def _text(page: str) -> tuple[str, str]:
     return title, " ".join(body.split())[:4000]
 
 
+class _Hops(urllib.request.HTTPRedirectHandler):
+    """Remembers where a site forwarded to, so a forward to a host that then
+    fails still says where the site went."""
+
+    def __init__(self) -> None:
+        self.hops: list[str] = []
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.hops.append(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _decode(raw: bytes, charset: str | None) -> str:
+    if raw[:2] == b"\x1f\x8b":  # compressed even though we asked for identity
+        import gzip, zlib
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            try:
+                raw = zlib.decompressobj(31).decompress(raw)
+            except zlib.error:
+                pass
+    try:
+        return raw.decode(charset or "utf-8", "replace")
+    except LookupError:  # a charset Python doesn't know
+        return raw.decode("utf-8", "replace")
+
+
 def _get(url: str, timeout: float | None = None) -> tuple[int, str, str]:
-    """(status, final URL, body); status 0 when no server took the connection, -2
-    when one did and then sent nothing (some stall a client they take for a bot)."""
+    """(status, final URL, body). Status 0: no server took the connection; -1: our
+    resolver failed the name; -2: a server took it and then sent nothing (some stall
+    a client they take for a bot). A forward to another site whose server then
+    fails is still the answer: (301, where it forwards, "") (Brazen to Radancy)."""
     req = urllib.request.Request(url, headers={"User-Agent": user_agent(), "Accept-Encoding": "identity",
                                                "Accept": "text/html,application/xhtml+xml"})
+    hops = _Hops()
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_CTX), hops)
     try:
-        with urllib.request.urlopen(req, timeout=timeout or _TIMEOUT, context=_CTX) as r:
-            raw = read_capped(r, _MAX_BYTES)
-            if raw[:2] == b"\x1f\x8b":  # compressed even though we asked for identity
-                import gzip, zlib
-                try:
-                    raw = gzip.decompress(raw)
-                except (OSError, EOFError, zlib.error):
-                    raw = zlib.decompressobj(31).decompress(raw)
-            body = raw.decode(r.headers.get_content_charset() or "utf-8", "replace")
-            return r.status, r.geturl(), body
+        with opener.open(req, timeout=timeout or _TIMEOUT) as r:
+            return r.status, r.geturl(), _decode(read_capped(r, _MAX_BYTES), r.headers.get_content_charset())
     except urllib.error.HTTPError as e:
         try:
             body = read_capped(e, _MAX_BYTES).decode("utf-8", "replace")
         except Exception:
             body = ""
         return e.code, e.geturl() or url, body
-    except urllib.error.URLError as e:
-        # the name didn't resolve here although DNS servers know it: our resolver, not the site
-        return (-1 if isinstance(e.reason, socket.gaierror) else 0), url, ""
-    except socket.gaierror:
-        return -1, url, ""
-    except Exception:  # raised after the connection was made: urlopen wraps what comes before
-        return -2, url, ""
+    except Exception as e:
+        if hops.hops and _base(urllib.parse.urlsplit(hops.hops[-1]).hostname) != _base(urllib.parse.urlsplit(url).hostname):
+            return 301, hops.hops[-1], ""
+        if isinstance(e, urllib.error.URLError):
+            # the name didn't resolve here although DNS servers know it: our resolver, not the site
+            return (-1 if isinstance(e.reason, socket.gaierror) else 0), url, ""
+        if isinstance(e, socket.gaierror):
+            return -1, url, ""
+        return -2, url, ""  # raised after the connection was made: urlopen wraps what comes before
 
 
 def _quote(text: str, m: re.Match) -> str:
@@ -371,17 +398,16 @@ def check(domain: str, name: str | None = None) -> dict:
     tries = (home, f"http://{domain}/") if bare == "ok" else (home, f"http://www.{domain}/")
     if bare == "ok" and www == "ok":  # many sites answer only on www, the bare name resolving to nothing
         tries += (f"https://www.{domain}/", f"http://www.{domain}/")
-    lookup_failed = silent = False
+    lookup_failed = False
+    stalls = []  # per address that a server took: did it stall?
     first = None
     for url in tries:
         status, final, body = _get(url)
         if status == -1:
             lookup_failed = True
             continue
-        if status == -2:
-            silent = True
-            continue
-        if not status:
+        stalls.append(status == -2)
+        if status <= 0:
             continue
         v = _page(dict(r), status, final, body, domain, name)
         # a dead answer on one address isn't the site's last word: Emerald Logic's
@@ -391,8 +417,8 @@ def check(domain: str, name: str | None = None) -> dict:
         first = first or v
     if first:
         return first
-    if silent:  # a server someone still runs, which wouldn't talk to us
-        return {**r, "v": "unknown", "why": "silent", "ev": "a server takes connections but sent no page"}
+    if stalls and all(stalls):  # a server someone still runs, which wouldn't talk to us on any address
+        return {**r, "v": "unknown", "why": "silent", "ev": "every address takes the connection and sends nothing"}
     if lookup_failed:
         return {**r, "v": "unknown", "why": "dnserror", "ev": "our resolver failed to look the name up"}
     return {**r, "v": "unreachable", "why": "no answer", "ev": "nothing answered on http or https"}
@@ -603,21 +629,33 @@ def fetch(refresh: bool = False, max_age: int | None = None, budget: int | None 
                 print(f"  slow look {i}/{len(slow)}", flush=True)
     save_json(_RESULTS, results)
     # a quiet look at sites that had no server on an earlier day and again tonight:
-    # dead only if, asked alone, nothing takes a connection on the web ports
+    # dead only if, asked alone, nothing takes a connection on the web ports. In
+    # batches, each between two checks that this machine is online: answers from a
+    # batch the network dropped during count for nothing.
     down = [d for d, r in results.items() if r.get("why") == "no answer" and r.get("checked") == today
             and r.get("since") and r["since"] < today]
     print(f"  quiet look at {len(down)} sites down on an earlier day too", flush=True)
     _TIMEOUT = 20
     with ThreadPoolExecutor(32) as pool:
-        for i, (d, res) in enumerate(zip(down, pool.map(lambda d: _confirm(d, names.get(d)), down)), 1):
-            if res.get("why") == "no answer":
-                res.update(_twice(res, f"on {results[d]['since']} and {today}"), since=results[d]["since"])
-            res["v2"] = True
-            results[d] = res
-            if i % 2000 == 0:
-                save_json(_RESULTS, results)
-                print(f"  quiet look {i}/{len(down)}", flush=True)
-    save_json(_RESULTS, results)
+        for start in range(0, len(down), 500):
+            batch = down[start:start + 500]
+            if not _online():
+                print("  this machine is offline: quiet look stopped", flush=True)
+                break
+            answers = list(pool.map(lambda d: _confirm(d, names.get(d)), batch))
+            if not _online():
+                print("  this machine went offline: quiet look stopped", flush=True)
+                break
+            for d, res in zip(batch, answers):
+                since = results[d]["since"]
+                if res.get("why") == "no answer" and not res.pop("unsure", False):
+                    res.update(_twice(res, f"on {since} and {today}"))
+                if res.get("why") in ("no answer", "unreachable"):
+                    res["since"] = since
+                res["v2"] = True
+                results[d] = res
+            save_json(_RESULTS, results)
+            print(f"  quiet look {start + len(batch)}/{len(down)}", flush=True)
     print(f"  {dict(__import__('collections').Counter(r['v'] for r in results.values()))}", flush=True)
 
 
@@ -629,28 +667,52 @@ def _down_since(prev: dict | None) -> str | None:
     return None
 
 
-def _listening(domain: str, timeout: float = 6) -> bool:
-    """Whether any server takes a connection on a web port, at the bare name or www."""
+def _listening(domain: str, timeout: float = 6) -> bool | None:
+    """Whether a server takes a connection on a web port, at the bare name or www;
+    None when we couldn't ask: our resolver failed a name DNS servers know, or this
+    machine has no network (a flooded resolver says NXDOMAIN, which is no death)."""
+    unsure = False
     for host in (domain, "www." + domain):
+        known = _dns(host)
+        if known == "gone":
+            continue
+        if known != "ok":
+            unsure = True
+            continue
         for port in (443, 80):
             try:
                 socket.create_connection((host, port), timeout=timeout).close()
                 return True
-            except OSError:
-                continue
+            except socket.gaierror:
+                unsure = True
+                break
+            except OSError as e:
+                if e.errno in (errno.ENETUNREACH, errno.ENETDOWN):
+                    unsure = True
+    return None if unsure else False
+
+
+def _online() -> bool:
+    """Whether this machine reaches the web at all: a quiet look run while the
+    network is down would call every site it asks about dead."""
+    for host in ("www.wikipedia.org", "www.cloudflare.com", "www.google.com"):
+        try:
+            socket.create_connection((host, 443), timeout=6).close()
+            return True
+        except OSError:
+            continue
     return False
 
 
 def _confirm(d: str, name: str | None) -> dict:
-    """A site with no server on two days, asked once more alone: one that takes a
-    connection gets a full check, and if it still sends no page it's left unknown."""
-    if not _listening(d):
+    """A site with no server on two days, asked once more alone. Nothing taking a
+    connection is no answer; a server that does gets a full check, whose answer
+    stands (a forward to its own broken https is no answer either)."""
+    up = _listening(d)
+    if not up:
         return {"checked": time.strftime("%Y-%m-%d"), "v": "unreachable", "why": "no answer",
-                "ev": "nothing answered on http or https"}
-    res = _safe_check(d, name)
-    if res.get("why") == "no answer":
-        return {**res, "v": "unknown", "why": "silent", "ev": "a server takes connections but sent no page"}
-    return res
+                "ev": "nothing answered on http or https", **({"unsure": True} if up is None else {})}
+    return _safe_check(d, name)
 
 
 def _twice(res: dict, when: str) -> dict:

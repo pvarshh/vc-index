@@ -593,6 +593,33 @@ def _apart(a: Span | None, b: Span | None) -> bool:
     return False
 
 
+# top-level domains anyone could register only from 2005 or later (.app, .space,
+# .inc), and country domains sold as generic ones (.io, .co, .ai)
+_OLD_TLD = {"com", "net", "org", "edu", "gov", "mil", "int", "us", "biz", "info", "aero", "coop", "museum", "name", "pro"}
+_GENERIC_CC = {"io", "co", "ai", "me", "tv", "ly", "fm", "gg", "so", "to", "sh", "cc", "ws", "la", "vc", "sx"}
+_LATE_SITES_BEFORE = 2005
+_DATING = {"wikidata", "crunchbase2013", "crunchbase2015", "sbir", "sec_form_d", "sec_tickers", "sec_adv",
+           "cbinsights_unicorns"}
+
+
+def _not_its_site(ipo: int, nodes: list[str], companies: dict[str, dict]) -> bool:
+    """Whether a listing can't be the company of a cluster by the sites it has: each
+    on a top-level domain opened to the public after the listing (alteonenergy.co
+    is not Alteon's, listed in 1991; a Wikidata item may name a company's later
+    site, as BancFirst's bancfirst.bank), or each on another country's domain when
+    no record dates the cluster (insigniafinancial.com.au, only a firm page knows
+    it, is not the Insignia Financial listed in New York in 1993)."""
+    others = [companies[m] for m in nodes if companies[m]["source"] != "ritter_ipo"]
+    tlds = {r["domain"].lower().rstrip(".").rsplit(".", 1)[-1] for r in others if r.get("domain")}
+    if not tlds:
+        return False
+    late = all(t in _GENERIC_CC or len(t) > 2 and t not in _OLD_TLD for t in tlds)
+    if late and ipo < _LATE_SITES_BEFORE and not any(r["source"] == "wikidata" for r in others):
+        return True
+    abroad = all(len(t) == 2 and t not in _GENERIC_CC and t != "us" for t in tlds)
+    return abroad and not any(r["source"] in _DATING or isinstance(r.get("founded"), int) for r in others)
+
+
 def _link_name_only(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span] | None = None) -> int:
     """Name alone, for distinctive names: joins a firm's portfolio-page record (a
     domain, no country) with a dataset's record of the same company that has no
@@ -616,6 +643,7 @@ def _link_name_only(uf: UnionFind, companies: dict[str, dict], eras: dict[str, S
             continue  # one ordinary word names many companies
         groups[k].append((r["source"], n))
     keep = {}
+    members: dict[str, list[str]] | None = None
     for k, m in groups.items():
         roots = {uf.find(n) for _, n in m}
         if len(roots) < 2 or len(roots & has_domain) != 1:
@@ -631,6 +659,13 @@ def _link_name_only(uf: UnionFind, companies: dict[str, dict], eras: dict[str, S
             continue
         anchor = (roots & has_domain).pop()
         m = [(s, n) for s, n in m if not _apart(spans.get(uf.find(n)), spans.get(anchor))]
+        if any(s == "ritter_ipo" for s, _ in m):  # a listing, by its year
+            if members is None:
+                members = defaultdict(list)
+                for x in companies:
+                    members[uf.find(x)].append(x)
+            m = [(s, n) for s, n in m if s != "ritter_ipo" or not (y := n.split("\x1f", 1)[-1][:4]).isdigit()
+                 or not _not_its_site(int(y), members[anchor], companies)]
         # an item with a site of its own joins only where a country says it is the
         # same company: Civitas the French association (civitas-international.org)
         # is not playcivitas.io's game studio
@@ -845,7 +880,8 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
             # the listing shows the company was there that year at least
             mine = spans.get(me) or (None, None)
             mine = (mine[0] or n.split("\x1f", 1)[-1][:10], mine[1])
-            if not (short or twice or plain or unplaced or trade or paged or _apart(mine, spans.get(anchor))):
+            if not (short or twice or plain or unplaced or trade or paged or _apart(mine, spans.get(anchor))
+                    or _not_its_site(int(ipo), members.get(anchor, []), companies)):
                 uf.union(me, anchor)
                 root = uf.find(me)
                 spans[root] = _join_span(spans.pop(me, None), spans.pop(anchor, None))
@@ -1507,26 +1543,35 @@ def link_firms(firms: dict[str, dict], portfolio: dict[str, set[str]],
 _STATE_TAIL = re.compile(r"/\s*[A-Za-z]{2,3}/?\s*$")
 
 
+def _city(c: str | None) -> str:
+    """'New York City' and 'New York', 'Saint Louis' and 'St. Louis' alike."""
+    c = re.sub(r"[^a-z ]", "", (c or "").lower())
+    c = re.sub(r"\s+city$", "", re.sub(r"\bsaint\b", "st", c).strip())
+    return c.replace(" ", "")
+
+
 def _same_era(uf: UnionFind, members: list[tuple[str, str]], companies: dict[str, dict],
               has_domain: set[str]) -> list[tuple[str, str]]:
-    """A name's records, less those founded over ten years apart from, and in
-    another city than, the company with a site: Visio of Seattle (1989), bought
-    by Microsoft, is not Austin's Visio lender of 2011. With no site to go by,
-    such a clash makes the name ambiguous. A Form D's year is the filer's
-    incorporation, often a new holding company's, so it decides nothing here."""
-    def place(s: str, n: str) -> tuple[int, str] | None:
-        f, c = companies[n].get("founded"), (companies[n].get("city") or "").strip().lower()
-        ok = isinstance(f, int) and f > 1800 and c and s not in ("sec_form_d", "cbinsights_unicorns")
-        return (f, c) if ok else None
+    """A name's records, less a cluster every one of whose dated places (founding
+    year, city) is over ten years and a city away from every one of the sited
+    cluster's: Visio of Seattle (1989), bought by Microsoft, is not Austin's Visio
+    lender of 2011. With no site to go by, two such clusters make the name
+    ambiguous. A Form D's or the unicorn list's year decides nothing: a filer's is
+    its incorporation, often a new holding company's."""
+    places: dict[str, set[tuple[int, str]]] = defaultdict(set)
+    for s, n in members:
+        f, c = companies[n].get("founded"), _city(companies[n].get("city"))
+        if isinstance(f, int) and f > 1800 and c and s not in ("sec_form_d", "cbinsights_unicorns"):
+            places[uf.find(n)].add((f, c))
 
-    def clash(p, q) -> bool:
-        return bool(p and q and abs(p[0] - q[0]) > 10 and p[1] != q[1])
-    sited = list(dict.fromkeys(uf.find(n) for _, n in members if uf.find(n) in has_domain))
+    def apart(a: str, b: str) -> bool:
+        return bool(places.get(a) and places.get(b)) and all(
+            abs(f1 - f2) > 10 and c1 != c2 for f1, c1 in places[a] for f2, c2 in places[b])
+    roots = list(dict.fromkeys(uf.find(n) for _, n in members))
+    sited = [r for r in roots if r in has_domain]
     if len(sited) == 1:
-        anchor = [place(s, n) for s, n in members if uf.find(n) == sited[0]]
-        return [(s, n) for s, n in members if not any(clash(place(s, n), a) for a in anchor)]
-    placed = [place(s, n) for s, n in members]
-    if any(clash(p, q) for i, p in enumerate(placed) for q in placed[i + 1:]):
+        return [(s, n) for s, n in members if not apart(uf.find(n), sited[0])]
+    if any(apart(x, y) for i, x in enumerate(roots) for y in roots[i + 1:]):
         return []
     return members
 
@@ -1684,7 +1729,14 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     # a company some record places in the brand's home country (uShip: Austin in
     # Crunchbase's 2013 export, Amsterdam in its 2015 one) may have taken the
     # deal there: only a company no record places in the US is the regional fund's
-    us_records = {company_id[n] for n, r in companies.items() if r.get("country") == "USA" and n in company_id}
+    # a company most of whose sources place it in the US keeps a global brand's own
+    # deal (uShip of Austin); one US office record (London's mySupermarket, Gurgaon's
+    # iYogi in Crunchbase 2013 as New York) doesn't make a foreign company American
+    us_votes: Counter = Counter()
+    for n, r in companies.items():
+        if r.get("country") and n in company_id:
+            us_votes[company_id[n]] += 1 if r["country"] == "USA" else -1
+    us_records = {cid for cid, v in us_votes.items() if v > 0}
     del companies
 
     # ---- firms -----------------------------------------------------------

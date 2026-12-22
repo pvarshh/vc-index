@@ -76,8 +76,23 @@ class VerdictTests(unittest.TestCase):
 
     def test_server_that_takes_the_connection_and_stalls_is_not_unreachable(self):
         # Swatch Group's server takes the connection, then never answers this client
-        r = run({HOME: (-2, HOME, "")})
+        urls = (HOME, "http://example-startup.com/", "https://www.example-startup.com/", "http://www.example-startup.com/")
+        r = run({u: (-2, u, "") for u in urls})
         self.assertEqual((r["v"], r["why"]), ("unknown", "silent"))
+        # one address with no server and one that drops the connection: no site here
+        r = run({"http://example-startup.com/": (-2, "http://example-startup.com/", "")})
+        self.assertEqual((r["v"], r["why"]), ("unreachable", "no answer"))
+
+    def test_a_forward_to_another_site_that_fails_is_a_move(self):
+        class Opener:
+            def __init__(self, *handlers):
+                self.hops = handlers[-1]
+
+            def open(self, req, timeout=None):
+                self.hops.hops.append("https://www.radancy.com/")
+                raise websites.urllib.error.URLError(TimeoutError("timed out"))
+        with mock.patch.object(websites.urllib.request, "build_opener", Opener):
+            self.assertEqual(websites._get("https://brazen.com/"), (301, "https://www.radancy.com/", ""))
 
 
 class TwoDayTests(unittest.TestCase):
@@ -95,9 +110,11 @@ class TwoDayTests(unittest.TestCase):
             return {"checked": websites.time.strftime("%Y-%m-%d"), **answers.get(d, none)}
         with mock.patch.object(websites, "_RAW", tmp), mock.patch.object(websites, "_RESULTS", tmp / "results.json"), \
              mock.patch.object(websites, "_dns", return_value="gone"), \
-             mock.patch.object(websites, "_domains", return_value={d: None for d in ("new.com", "old.com", "shy.com", "back.com")}), \
+             mock.patch.object(websites, "_domains", return_value={d: None for d in (
+                 "new.com", "old.com", "shy.com", "back.com", "unsure.com")}), \
              mock.patch.object(websites, "_safe_check", side_effect=check), \
-             mock.patch.object(websites, "_listening", side_effect=lambda d: d in listening), \
+             mock.patch.object(websites, "_listening", side_effect=lambda d: None if d == "unsure.com" else d in listening), \
+             mock.patch.object(websites, "_online", return_value=True), \
              mock.patch("builtins.print"):
             websites.fetch()
         return json.loads((tmp / "results.json").read_text())
@@ -107,14 +124,35 @@ class TwoDayTests(unittest.TestCase):
         self.assertEqual(r["new.com"]["v"], "unreachable")
 
     def test_second_day_without_a_server_is_dead(self):
-        before = {d: {"checked": "2026-01-01", "v": "unreachable", "why": "no answer"} for d in ("old.com", "shy.com", "back.com")}
-        r = self.night(before, {"back.com": {"v": "alive"}}, {"shy.com"})
+        before = {d: {"checked": "2026-01-01", "v": "unreachable", "why": "no answer"}
+                  for d in ("old.com", "shy.com", "back.com", "unsure.com")}
+        r = self.night(before, {"back.com": {"v": "alive"}, "shy.com": {"v": "unknown", "why": "silent"}}, {"shy.com"})
         self.assertEqual((r["old.com"]["v"], r["old.com"]["why"]), ("dead", "unreachable"))
         self.assertIn("2026-01-01", r["old.com"]["ev"])
         # a server that takes connections but sends no page isn't called dead
         self.assertEqual((r["shy.com"]["v"], r["shy.com"]["why"]), ("unknown", "silent"))
         self.assertEqual(r["back.com"]["v"], "alive")
         self.assertEqual(r["new.com"]["v"], "unreachable")
+        # our resolver failing the name is no death: the site waits for another night
+        self.assertEqual((r["unsure.com"]["v"], r["unsure.com"]["since"]), ("unreachable", "2026-01-01"))
+
+    def test_quiet_look_stops_when_the_machine_goes_offline(self):
+        before = {"old.com": {"checked": "2026-01-01", "v": "unreachable", "why": "no answer"}}
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "results.json").write_text(json.dumps(before))
+        none = {"v": "unreachable", "why": "no answer", "ev": "nothing answered on http or https"}
+        with mock.patch.object(websites, "_RAW", tmp), mock.patch.object(websites, "_RESULTS", tmp / "results.json"), \
+             mock.patch.object(websites, "_dns", return_value="gone"), \
+             mock.patch.object(websites, "_domains", return_value={"old.com": None}), \
+             mock.patch.object(websites, "_safe_check", side_effect=lambda d, n=None: {
+                 "checked": websites.time.strftime("%Y-%m-%d"), **none}), \
+             mock.patch.object(websites, "_listening", return_value=False), \
+             mock.patch.object(websites, "_online", return_value=False), mock.patch("builtins.print"):
+            websites.fetch()
+        r = json.loads((tmp / "results.json").read_text())
+        self.assertEqual(r["old.com"]["v"], "unreachable")
 
 
 class TwiceFailedTests(unittest.TestCase):
