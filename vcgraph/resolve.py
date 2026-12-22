@@ -199,12 +199,14 @@ def _distinct() -> tuple[list[tuple[str, ...]], dict[str, dict[str, str]]]:
 
 
 def _regional(fclusters: dict[str, list[str]], firms: dict[str, dict],
-              firm_id: dict[str, str]) -> dict[str, dict[str, str]]:
-    """Global brand's firm id -> {company country: its regional fund's firm id},
-    from firm_distinct.json's 'regional' list, for the firms the graph has."""
+              firm_id: dict[str, str]) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
+    """(global brand's firm id -> {company country: its regional fund's firm id},
+    regional fund's firm id -> the year it began), from firm_distinct.json's
+    'regional' and 'regional_since' lists, for the firms the graph has."""
     if not DISTINCT_PATH.exists():
-        return {}
-    raw = json.loads(DISTINCT_PATH.read_text()).get("regional", {})
+        return {}, {}
+    conf = json.loads(DISTINCT_PATH.read_text())
+    raw = conf.get("regional", {})
     size: dict[str, int] = {}
     by_name: dict[str, str] = {}
     for nodes in fclusters.values():
@@ -220,7 +222,9 @@ def _regional(fclusters: dict[str, list[str]], firms: dict[str, dict],
         for country, fund in places.items():
             if (f := by_name.get(name_key(fund))) and f != b:
                 out.setdefault(b, {})[country] = f
-    return out
+    since = {by_name[name_key(fund)]: y for fund, y in conf.get("regional_since", {}).items()
+             if name_key(fund) in by_name}
+    return out, since
 
 
 def distinct_tag(name: str | None) -> tuple[str, ...] | None:
@@ -629,7 +633,9 @@ def _link_moved(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span]
     airnbnb.com -> airbnb.com, lyft.me -> lyft.com. A forward to a different
     name (a sale, a rename), or to a record holding other names too, decides
     nothing here, nor does one to a company of another era: a dead company's
-    domain bought by a namesake (`_apart`)."""
+    domain bought by a namesake (`_apart`). A site on a subdomain of another
+    record's domain is the same: bj.ganji.com is Ganji's, insights.onavo.com
+    Onavo's."""
     spans = _spans(uf, eras or {})
     by_domain: dict[str, set[str]] = defaultdict(set)
     for n, r in companies.items():
@@ -644,7 +650,10 @@ def _link_moved(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span]
     for n, r in companies.items():
         to = (r.get("moved_to") or "").lower()
         if not to:
-            continue
+            d = (r.get("domain") or "").lower()
+            to = d.split(".", 1)[1] if d.count(".") >= 2 else ""
+            if to not in by_domain:
+                continue
         a = uf.find(n)
         targets = {uf.find(t) for t in by_domain.get(to, ())}
         if len(targets) != 1:
@@ -945,6 +954,14 @@ def superseded(o: dict, outs: list[dict], life: str | None) -> bool:
         # company as its own today (The Boring Company "owned by" SpaceX)
         return any(x.get("source") == "cbinsights_unicorns" and x["status"] == "operating"
                    or x.get("source") == "sec_tickers" for x in outs)
+    if not w and o["status"] == "acquired" and o.get("detail") == "Exited":
+        # a firm's undated "Exited" may mean it sold its stake (Balderton's Zopa):
+        # the unicorn list still carried the company within two years of the
+        # page, or it trades under its own SEC number (Graphcore left the list
+        # in 2022, two years before SoftBank bought it)
+        since = _months_after((o.get("as_of") or "")[:7] or "0000-01", -24)
+        return any(x.get("source") == "cbinsights_unicorns" and x["status"] == "operating"
+                   and (x.get("as_of") or "") >= since or x.get("source") == "sec_tickers" for x in outs)
     if not w or o["basis"] != "reported" or len(w) < 4:
         return False
     end = _end(w)
@@ -1000,7 +1017,22 @@ def unconfirmed_stake(o: dict, outs: list[dict]) -> bool:
 
 
 # a merger with a blank-check company: how the company listed, not a sale
-_SPAC = re.compile(r"^merger by [^()]*\bacquisition\b|special purpose acquisition|\bspac\b", re.I)
+_SPAC = re.compile(r"^merger by [^()]*(?:\bacquisition\b|hedosophia|\bmerger (?:[ivx]+ )?corp|"
+                   r"\b(?:ii|iii|iv|v|vi|\d)\s+holdings\b|\b(?:ii|iii|iv|vi)\b(?:\s+(?:corp|inc|ltd)\.?)?\s*(?:for|\())"
+                   r"|special purpose acquisition|\bspac\b", re.I)
+
+
+def spac_pending(o: dict, outs: list[dict]) -> bool:
+    """A blank-check merger announced within 18 months of the record and not yet
+    seen completed: still pending (Mobilewalla's), and it may be called off. An
+    older one fliar never updated mostly closed (Nuvation Bio, DocGo, Allurion),
+    though some were called off (RealWear's, Linqto's)."""
+    d = o.get("detail") or ""
+    when, as_of = o.get("date") or "", (o.get("as_of") or "")[:7]
+    return (o["status"] == "acquired" and "(announced)" in d and bool(_SPAC.search(d))
+            and len(when) >= 7 and len(as_of) == 7 and when[:7] >= _months_after(as_of, -18)
+            and not any(x["status"] == "acquired" and _SPAC.search(x.get("detail") or "")
+                        and "(announced)" not in (x.get("detail") or "") for x in outs))
 
 
 def _first_exit(dated: list[dict], terminal: list[dict]) -> dict:
@@ -1058,7 +1090,8 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
       a live site on any of its domains, or later evidence that isn't a firm's own
       listing, says otherwise. A redirect is no verdict either way."""
     outs = [o for o in outs if not (o["status"] in ("closed", "acquired") and superseded(o, outs, alive_after))
-            and not unconfirmed_stake(o, outs) and not before_start(o, alive_after)]
+            and not unconfirmed_stake(o, outs) and not before_start(o, alive_after)
+            and not spac_pending(o, outs)]
     if not outs:
         return None
     terminal = [o for o in outs if o["status"] in TERMINAL and o["basis"] == "reported"]
@@ -1409,7 +1442,7 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     track = firstseen.tracked_sources()
     # dated public records of each company's activity, for sign_of_life
     activity: dict[str, list[tuple]] = defaultdict(list)
-    regional = _regional(fclusters, firms, firm_id)
+    regional, regional_since = _regional(fclusters, firms, firm_id)
     co_country = {row[0]: row[3] for row in company_rows}
     for s in sources:
         rows = list(read_staging(s, "investment"))
@@ -1423,8 +1456,12 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
             if not fid or not cid:
                 missing[s] += 1
                 continue
-            if fid in regional and (local := regional[fid].get(co_country.get(cid))):
-                fid = local  # Sequoia Capital's name on a Chinese company: Sequoia China's deal
+            # Sequoia Capital's name on a Chinese company: Sequoia China's deal, once
+            # there was a Sequoia China (a list of failures names its own firm)
+            if (s != "curated" and fid in regional and (local := regional[fid].get(co_country.get(cid)))
+                    and not ((r.get("date") or "")[:4].isdigit()
+                             and int(r["date"][:4]) < regional_since.get(local, 0))):
+                fid = local
                 stats["investments_regional"] += 1
             investments.append((fid, cid, s, r.get("date"), r.get("round_type"),
                                 r.get("round_code"), r.get("round_amount_usd"),

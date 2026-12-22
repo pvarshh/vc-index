@@ -45,5 +45,13 @@
       "PHL": "Lightspeed India Partners",
       "THA": "Lightspeed India Partners"
     }
+  },
+  "regional_since": {
+    "Sequoia Capital China": 2005,
+    "Sequoia Capital India": 2006,
+    "Matrix Partners China": 2008,
+    "Matrix Partners India": 2006,
+    "Lightspeed China Partners": 2006,
+    "Lightspeed India Partners": 2007
   }
 }

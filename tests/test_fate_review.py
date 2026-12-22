@@ -34,6 +34,35 @@ class FirstExitTests(unittest.TestCase):
                 out("crunchbase2015", "acquired", as_of="2015-12-04", date="2013-11-24")]
         self.assertEqual(resolve_status(outs)["status"], "acquired")
 
+    def test_a_spac_merger_announced_lately_is_no_exit_yet(self):
+        from vcgraph.resolve import resolve_status
+        outs = [out("fliar", "acquired", date="2026-06-02", as_of="2026-10-17",
+                    detail="merger by SPACSphere Acquisition (announced)"),
+                out("crunchbase2015", "operating", as_of="2015-01-01")]
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "operating")
+        outs.append(out("fliar", "acquired", date="2026-09-01", as_of="2026-10-17",
+                        detail="merger by SPACSphere Acquisition (completed)"))
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "ipo")
+        # an old announcement fliar never updated mostly closed (Nuvation Bio)
+        outs = [out("fliar", "acquired", date="2020-10-21", as_of="2026-10-17",
+                    detail="merger by Panacea Acquisition (announced)")]
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "ipo")
+
+    def test_a_numbered_blank_check_is_a_spac(self):
+        from vcgraph.resolve import resolve_status
+        outs = [out("fliar", "acquired", date="2022-03-17",
+                    detail="merger by Bridgetown 2 Holdings Ltd (completed)")]
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "ipo")
+
+    def test_a_firm_s_exited_flag_gives_way_to_a_unicorn_list(self):
+        from vcgraph.resolve import resolve_status
+        outs = [out("balderton", "acquired", date=None, detail="Exited", as_of="2026-01-01"),
+                out("cbinsights_unicorns", "operating", as_of="2025-06-01")]
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "operating")
+        # Graphcore: off the list since 2022, bought by SoftBank in 2024
+        outs[1] = out("cbinsights_unicorns", "operating", as_of="2022-03-31")
+        self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "acquired")
+
     def test_a_spac_merger_is_a_listing(self):
         outs = [out("fliar", "acquired", date="2020-11-25",
                     detail="merger by INSU Acquisition Corp II (completed)")]
@@ -141,12 +170,40 @@ class WebsiteTests(unittest.TestCase):
         r = {"v": "alive", "title": "Used Cars For Sale, Used Car Classifieds | Chug.net"}
         self.assertEqual(judge("chug.net", r, "Chug")["v"], "alive")
 
-    def test_a_casino_games_company_on_its_own_site_is_alive(self):
+    def test_a_social_casino_s_own_page_is_alive(self):
         from vcgraph.connectors.websites import judge
-        r = {"v": "alive", "title": "Best Casino App | Casual Casino | Play Free Casino App"}
+        r = {"v": "alive", "title": "Best Casino App | Casual Casino | Las Vegas Casinos App | Play Free Casino App"}
         self.assertEqual(judge("playstudios.com", r, "PLAYSTUDIOS")["v"], "alive")
+        r = {"v": "alive", "title": "Best Online Pokies Australia 2026 – Play for Real Money"}
+        self.assertEqual(judge("playmoss.com", r, "Playmoss")["why"], "squatted")
+
+    def test_a_founder_s_lender_is_no_spam_host(self):
+        # Bizdom, Dan Gilbert's accelerator, forwards to Quicken Loans
+        from vcgraph.connectors.websites import judge
+        r = {"v": "moved", "to": "quickenloans.com", "final": "https://www.quickenloans.com/"}
+        self.assertNotEqual(judge("bizdom.com", r, "Bizdom").get("why"), "squatted")
+
+    def test_a_betting_site_naming_the_company_is_its_own(self):
+        from vcgraph.connectors.websites import judge
         r = {"v": "alive", "title": "Social Sports Picks - Fliff Social Sportsbook"}
         self.assertEqual(judge("getfliff.com", r, "Getfliff")["v"], "alive")
+
+    def test_a_games_company_s_lapsed_domain_selling_casinos_is_squatted(self):
+        # a gaming name is no exemption: such domains are what gambling sites buy
+        from vcgraph.connectors.websites import judge
+        r = {"v": "alive", "title": "Slot Gacor Hari Ini | Situs Judi Online Terpercaya"}
+        self.assertEqual(judge("luckyfishgames.com", r, "LuckyFish Games")["why"], "squatted")
+
+    def test_numbered_betting_and_loan_hosts_are_spam(self):
+        from vcgraph.connectors.websites import judge
+        for to in ("betadonis1164.com", "onlineloansdirect.com", "essayshark.com"):
+            r = {"v": "moved", "to": to, "final": f"https://{to}/"}
+            self.assertEqual(judge("acme.com", r, "Acme")["why"], "squatted", to)
+
+    def test_a_site_builder_s_old_domain_is_no_placeholder(self):
+        from vcgraph.connectors.websites import judge
+        r = {"v": "moved", "to": "framer.com", "final": "https://www.framer.com/"}
+        self.assertNotEqual(judge("framerjs.com", r, "Framer").get("why"), "placeholder")
 
 
 class DomainTests(unittest.TestCase):
@@ -260,3 +317,36 @@ class WikidataOwnerRenameTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SameOwnerTests(unittest.TestCase):
+    def test_a_domain_parker_s_old_page_is_dropped(self):
+        from vcgraph.connectors.portfolios import same_owner
+        park = {f"site{i}.com": "" for i in range(40)}
+        firm = {f"startup{i}.com": "" for i in range(12)}
+        caps = {"20000916000000": park, "20210101000000": firm}
+        venture = set(firm)
+        self.assertEqual(list(same_owner(caps, firm, venture)), ["20210101000000"])
+
+    def test_an_old_portfolio_of_startups_stays(self):
+        # RRE's 2008 page shares one company with today's, but they raised money
+        from vcgraph.connectors.portfolios import same_owner
+        old = {f"old{i}.com": "" for i in range(30)}
+        now = {f"new{i}.com": "" for i in range(30)}
+        caps = {"20081017000000": old, "20250101000000": now}
+        self.assertEqual(len(same_owner(caps, now, set(old) | set(now))), 2)
+
+
+class SubdomainTests(unittest.TestCase):
+    def test_a_subdomain_record_joins_the_same_name_on_the_main_domain(self):
+        from vcgraph.resolve import UnionFind, _link_moved
+        companies = {"a": {"name": "Ganji", "domain": "bj.ganji.com", "source": "crunchbase2015"},
+                     "b": {"name": "Ganji", "domain": "ganji.com", "source": "fliar"},
+                     "c": {"name": "Blog", "domain": "blog.acme.com", "source": "portfolios"},
+                     "d": {"name": "Acme", "domain": "acme.com", "source": "fliar"}}
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        _link_moved(uf, companies)
+        self.assertEqual(uf.find("a"), uf.find("b"))
+        self.assertNotEqual(uf.find("c"), uf.find("d"))

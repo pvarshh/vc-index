@@ -876,6 +876,23 @@ def wayback_site(site: str, urls: list[str]) -> dict[str, dict[str, str]]:
     return out
 
 
+def same_owner(caps: dict[str, dict], live: dict, venture: set[str]) -> dict[str, dict]:
+    """Drop the earliest copies of a page that share almost no company with any
+    later copy or today's page and list almost no company other sources know
+    raised money: the domain had another owner then (unionlabs.com in 2000 was a
+    domain parker's 118 sites; gtmfund.com in 2016, five years before the fund).
+    An old portfolio shares little with today's too (RRE's in 2008), but its
+    companies are startups."""
+    order = sorted(caps)
+    for i, ts in enumerate(order):
+        mine = set(caps[ts])
+        later = set(live).union(*(caps[t] for t in order[i + 1:]))
+        if (len(mine) < MIN_COMPANIES or len(later) < MIN_COMPANIES or len(mine & later) >= 0.1 * len(mine)
+                or len(mine & venture) >= MIN_KNOWN * len(mine)):
+            return {t: caps[t] for t in order[i:]}
+    return {}
+
+
 # --- Common Crawl: a second archive of old pages --------------------------------
 
 CC_YEARS = (2016, 2019, 2022)
@@ -1378,6 +1395,7 @@ def parse(refresh: bool = False) -> dict:
             sizes: dict[str, int] = {}
             names: dict[str, str] = {}
             caps = {ts: comp for ts, comp in caps.items() if not _PARK_HOSTS.intersection(comp)}
+            caps = same_owner(caps, live, venture)
             for ts, comp in sorted(caps.items()):
                 sizes[ts] = 0
                 labels = label_cards(comp)

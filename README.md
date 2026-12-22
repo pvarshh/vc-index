@@ -38,7 +38,10 @@ project collects itself:
   Common Crawl's own index files (`cluster.idx`, ~150 MB a crawl, under
   `data/raw/portfolios/ccindex/`) because its index server is often down. Pages
   that link to domain marketplaces (the firm's domain now sells domains) and
-  spam links planted on hacked pages are dropped. A company in an old copy
+  spam links planted on hacked pages are dropped, as are the earliest copies
+  when they share almost no company with later copies or today's page and list
+  almost no company other sources know raised money: the domain had another
+  owner then (unionlabs.com in 2000 was a domain parker's list). A company in an old copy
   and missing from today's page is one the firm removed (`round_key`
   `listed:then`), counted only when today's page lists at least half as many
   companies as the biggest archived copy. A company that appears after an
@@ -301,7 +304,9 @@ on normalized name, plus `data/curated/firm_aliases.json`; firms listed in
 Partners and Matrix Partners India) never merge, whatever rule would join them.
 A global brand's bare name on a company in China, India or Southeast Asia
 means its regional fund there (the same file's `regional` list): Crunchbase
-writes "Sequoia Capital" for deals Sequoia China and Sequoia India made.
+writes "Sequoia Capital" for deals Sequoia China and Sequoia India made. Only
+deals dated after the regional fund began (`regional_since`), or undated, move,
+and never a row of the curated failure list.
 Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
 domains, names and sites that a source we may share supplied. A site that
 forwards to another domain joins the company there when both have the same
@@ -319,7 +324,12 @@ Where the dates can't say which came first:
 - A year-only date is no earlier than a full one in that year, and there an
   exit outranks a closure ("2013" against Apple's 2013-11-24 purchase of
   PrimeSense).
-- A merger with a blank-check company (SPAC) is the company's listing.
+- A merger with a blank-check company (SPAC) is the company's listing. One
+  announced in the 18 months before the record and not yet seen completed is
+  pending, and counts for nothing yet.
+- A firm page's undated "Exited" may mean the firm sold its stake: it gives way
+  when the unicorn list carried the company within two years of the page, or it
+  trades under its own SEC number.
 - A listing no source dates came before a closure (23andMe listed in 2021 and
   went bankrupt in 2025), before a merger, and before a sale only fliar records.
 - A product's discontinuation followed a sale no source dates (Musical.ly).

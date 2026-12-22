@@ -213,6 +213,22 @@ def core_name(name: str | None) -> str:
     return name_key(" ".join(w for w in re.findall(r"[a-z0-9]+", s) if w not in CORE_DROP))
 
 
+def _after_exit(exit_year: int, dealt: str, seated: str, seen: str) -> bool:
+    """A holding the firm took up after the company listed or was sold: its first
+    round after the exit; with no round, a board seat over a year after it (no
+    company files a Form D for a sold or listed business) or a page listing
+    first seen over three years after it (a firm adds a company to its page
+    late, not a decade on: BoxGroup's "Salesforce"). A firm's founding year
+    can't say: a renamed firm's (Peak XV, 2023) is its new name's."""
+    def year(d: str) -> int | None:
+        return int(d[:4]) if d[:4].isdigit() else None
+    if (y := year(dealt)) is not None:
+        return y > exit_year
+    if (y := year(seated)) is not None:
+        return y > exit_year + 1
+    return (y := year(seen)) is not None and y > exit_year + 3
+
+
 def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
     """Every (firm, company) pair, dated by the firm's first round in the company,
     with `counted` False when the only evidence is the firm's current website."""
@@ -225,6 +241,8 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
         if d and d[:4].isdigit()}
     country = dict(db.execute("SELECT id, country FROM company"))
     names = dict(db.execute("SELECT id, name FROM company"))
+    founded = dict(db.execute("SELECT id, founded FROM company WHERE founded IS NOT NULL"))
+    in_yc = {cid for (cid,) in db.execute("SELECT DISTINCT company_id FROM company_ref WHERE source = 'yc'")}
     # companies our own website check reached a verdict on, dead or alive (never
     # chosen by outcome, so they can form a fair comparison group)
     checkable = {cid for (cid,) in db.execute("SELECT DISTINCT company_id FROM outcome WHERE source = 'websites'")}
@@ -245,6 +263,7 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
     # the firm's earliest dated round: a page's listing or a Form D board seat is
     # dated when someone first saw it, which can be years after the deal
     dealt: dict[tuple[str, str], str] = {}
+    seated: dict[tuple[str, str], str] = {}  # the earliest board seat
     # the holding's year is the earliest date any source gives, whichever kind of
     # source decides whether it is counted
     since: dict[tuple[str, str], str] = {}
@@ -265,6 +284,8 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
             counted_ev[(fid, cid)].add(bool(rkey) and rkey.startswith(BOARD_KEYS))
         if date and not (rkey and rkey.startswith(("listed:", *BOARD_KEYS))):
             dealt[(fid, cid)] = min(date, dealt.get((fid, cid), date))
+        elif date and rkey and rkey.startswith(BOARD_KEYS):
+            seated[(fid, cid)] = min(date, seated.get((fid, cid), date))
         if date:
             since[(fid, cid)] = min(date, since.get((fid, cid), date))
             if src not in NOT_REDISTRIBUTED:
@@ -296,11 +317,18 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
         drop |= {(fid, c) for c in cids if c != keep and (fid, c) in board_only}
         # one company under its old and new domain (skyd.io, skydio.com): the
         # record whose site lives or that exited is the firm's company, and the
-        # other's dead domain is no death
-        fine = [c for c in cids if status.get(c, ("operating",))[0] in ("ipo", "acquired") or c in live]
-        if fine:
-            drop |= {(fid, c) for c in cids if c not in fine
-                     and status.get(c, ("operating",))[0] in ("closed", "presumed_closed")}
+        # other's dead domain is no death. Only a presumed death, of a record
+        # that could be the same company (no other founding year or country; not
+        # two companies Y Combinator lists apart: its Alex and Ohm are two each)
+        fine = [c for c in cids if status.get(c, ("operating",))[0] in ("ipo", "acquired")
+                or c in live and status.get(c, ("operating",))[0] not in ("closed", "presumed_closed")]
+        for c in cids:
+            if c in fine or status.get(c, ("operating",))[0] != "presumed_closed":
+                continue
+            if any(not (founded.get(c) and founded.get(f) and founded[c] != founded[f])
+                   and not (country.get(c) and country.get(f) and country[c] != country[f])
+                   and not (c in in_yc and f in in_yc) for f in fine):
+                drop.add((fid, c))
     out: dict[str, list[Holding]] = defaultdict(list)
     for (fid, cid), ((prov, _, _), date, st) in first.items():
         if (fid, cid) in drop:
@@ -308,8 +336,9 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
         s, rs = status.get(cid, ("operating", None))
         date = since.get((fid, cid), date)
         year = int(date[:4]) if date else None
-        bought = dealt.get((fid, cid), "")
-        if bought[:4].isdigit() and cid in exited and int(bought[:4]) > exited[cid] and s in ("ipo", "acquired"):
+        if cid in exited and s in ("ipo", "acquired") and _after_exit(
+                exited[cid], dealt.get((fid, cid), ""), seated.get((fid, cid), ""),
+                since.get((fid, cid), "")):
             continue
         _, odate, ost = first_open.get((fid, cid), (None, None, None))
         odate = since_open.get((fid, cid), odate)

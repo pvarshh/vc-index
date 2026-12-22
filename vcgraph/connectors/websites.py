@@ -141,9 +141,14 @@ _FRAMES = {"jotform.com", "amazonaws.com", "cloudfront.net", "typeform.com", "go
 # a domain taken over for spam (sports streams, casinos, essays)
 # a redirect target's first label that names a gambling or spam site; not "bet"
 # or "loan" alone, which also start betterup.com and end bankloan.com
-_SQUAT = re.compile(r"(xoilac|casino|slot(?!t)|gacor|togel|judi|sbobet|bandar|poker|betting|"
-                    r"\bbet(?=\d|365|win|club|vip|online|live|slot|casino)|essay(?:service|writ|help)|"
-                    r"viagra|replica|escort|porn|payday)", re.I)
+_SQUAT = re.compile(r"(xoilac|casino|slot(?!t)|gacor|togel|judi|sbobet|bandar|poker|betting|pinup|"
+                    r"\bbet(?=\d|365|win|club|vip|online|live|slot|casino)|\bbet[a-z]+\d{2,}|"
+                    r"essay(?:service|writ|help|shark|pro)|loans?direct|(?:online|payday|quick|fast|instant|"
+                    r"cash|title)loans?|viagra|replica|escort|porn|payday)", re.I)
+# a social casino's own page (PLAYSTUDIOS, Golden Hearts Games): play for free,
+# where a lapsed domain's gambling buyer sells real-money play
+_FREE_PLAY = re.compile(r"free[- ]to[- ]play|\bplay (?:for )?free\b|no purchase necessary|social casino", re.I)
+_REAL_MONEY = re.compile(r"real money|withdrawal|payout|deposit|bonus|daftar|gacor|togel|\btoto\b", re.I)
 # a page title selling gambling and the like: what a lapsed domain's buyer puts up
 _SPAM_TITLE = re.compile(r"\b(betting|casinos?|slots?|slot gacor|gambling|sportsbook|judi|togel|bandar|"
                          r"situs|sbobet|pokies|payday loans?|escorts?|essay writing|viagra|cialis|"
@@ -153,9 +158,6 @@ _SPAM_TITLE = re.compile(r"\b(betting|casinos?|slots?|slot gacor|gambling|sports
 # broker's page said little else
 _FOR_SALE_TITLE = re.compile(r"(\b[\w-]+\.[a-z]{2,}(?:\.[a-z]{2})?\s*(?:[-|—–:]\s*)?(?:is\s+)?(?:now\s+)?"
                              r"(?:available\s+)?for\s+sale\b|this website is for sale|^\s*[\w.-]+\s+is\s+for\s+sale\b)", re.I)
-# a company in the business: its own site sells casino games (PLAYSTUDIOS,
-# Golden Hearts Games), where a lapsed domain's would be someone else's
-_GAMING = re.compile(r"(game|gaming|casino|bet|play|sport|fantasy|poker|lott|bingo|wager|gambl)", re.I)
 _LEAD_INS = {"today", "now", "sadly", "unfortunately", "so", "and", "but", "hi", "hello", "everyone",
              "friends", "customers", "update", "important", "announcement", "news", "notice"}
 
@@ -572,7 +574,11 @@ def judge(d: str, r: dict, name: str | None) -> dict:
         return judge(d, {**r, "v": "moved", "why": None, "to": sq.group(1), "ev": None}, name)
     if v == "alive" and _FOR_SALE_TITLE.search(r.get("title") or ""):
         return {**r, "v": "dead", "why": "parked", "ev": f"the page offers the domain for sale: {r['title']}"[:300]}
-    if v == "alive" and name and _SPAM_TITLE.search(r.get("title") or "") and not _GAMING.search(name):
+    # a games company's own site may sell casino games, but a games company's
+    # lapsed domain is what gambling sites buy: the title must name the company
+    title = r.get("title") or ""
+    if v == "alive" and name and _SPAM_TITLE.search(title) and not (
+            _FREE_PLAY.search(title) and not _REAL_MONEY.search(title)):
         from ..normalize import name_key
         label = re.escape(re.sub(r"^(get|try|join|use|go|hey)(?=[a-z]{4})", "", d.split(".")[0]))
         # Betsperts' own betting site names itself, Card Player Media's says
@@ -596,7 +602,8 @@ def judge(d: str, r: dict, name: str | None) -> dict:
             return {**r, "v": "alive"}
         if to in _PARK_HOSTS or to in _REGISTRARS or to in _RESELLERS:
             return {**r, "v": "dead", "why": "parked", "ev": f"redirects to {to}, a domain marketplace or registrar"}
-        if to in _SOCIAL or to in _HOSTING_HOSTS or to in _FRAMES:
+        # a site builder's own old domain (Framer's) is no placeholder
+        if (to in _SOCIAL or to in _HOSTING_HOSTS or to in _FRAMES) and not _related(d, name, to):
             return {**r, "v": "dead", "why": "placeholder", "ev": f"redirects to {to}"}
         if _SQUAT.search(to.split(".")[0]) and not _related(d, name, to):
             return {**r, "v": "dead", "why": "squatted", "ev": f"redirects to {to}, an unrelated spam site"}
