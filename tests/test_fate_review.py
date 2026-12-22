@@ -63,6 +63,16 @@ class FirstExitTests(unittest.TestCase):
         outs[1] = out("cbinsights_unicorns", "operating", as_of="2022-03-31")
         self.assertEqual(resolve_status(outs, listings=frozenset())["status"], "acquired")
 
+    def test_a_snapshot_closure_gives_way_to_a_recorded_sale(self):
+        # Divshot: Crunchbase 2015 "closed", 500 Global "Exited" (Google bought it)
+        outs = [out("crunchbase2015", "closed", as_of="2015-12-04"),
+                out("500global", "acquired", detail="Exited", as_of="2026-01-01")]
+        self.assertEqual(resolve_status(outs)["status"], "acquired")
+        # Kinduct: bought by Movella in 2020
+        outs = [out("crunchbase2015", "closed", as_of="2015-12-04"),
+                out("fliar", "acquired", date="2020-11-02", detail="acquisition by Movella (completed)")]
+        self.assertEqual(resolve_status(outs)["status"], "acquired")
+
     def test_a_spac_merger_is_a_listing(self):
         outs = [out("fliar", "acquired", date="2020-11-25",
                     detail="merger by INSU Acquisition Corp II (completed)")]
@@ -362,3 +372,42 @@ class RegionalYearsTests(unittest.TestCase):
         sequoia_china = (2005, None)
         self.assertTrue(_in_years("", sequoia_china))
         self.assertFalse(_in_years("2003", sequoia_china))
+
+
+class ListedJoinTests(unittest.TestCase):
+    def _run(self, companies, backed, eras=None):
+        from vcgraph.resolve import UnionFind, _link_listed
+        uf = UnionFind()
+        for n in companies:
+            uf.find(n)
+        _link_listed(uf, companies, backed, eras or {})
+        return uf
+
+    def test_a_venture_backed_listing_joins_its_company(self):
+        companies = {"ritter_ipo\x1f2018-06-27:uxin": {"name": "Uxin", "source": "ritter_ipo"},
+                     "cb\x1fuxin": {"name": "Uxin", "domain": "xin.com", "country": "CHN", "source": "cb"}}
+        eras = {"cb\x1fuxin": ("2011", None), "ritter_ipo\x1f2018-06-27:uxin": (None, "2018-06-27")}
+        uf = self._run(companies, set(list(companies)[:1]), eras)
+        self.assertEqual(uf.find("cb\x1fuxin"), uf.find("ritter_ipo\x1f2018-06-27:uxin"))
+
+    def test_a_listing_of_another_era_or_a_short_name_with_no_start_stays_apart(self):
+        companies = {"ritter_ipo\x1f2025-09-17:stubhubholdings": {"name": "StubHub Holdings", "source": "ritter_ipo"},
+                     "cb\x1fstubhub": {"name": "StubHub", "domain": "stubhub.com", "source": "cb"},
+                     "ritter_ipo\x1f1995-04-13:cbtgroup": {"name": "CBT Group", "source": "ritter_ipo"},
+                     "sbir\x1fcbt": {"name": "CBT", "country": "USA", "source": "sbir"}}
+        eras = {"cb\x1fstubhub": ("2000", "2007-01-10"),
+                "ritter_ipo\x1f2025-09-17:stubhubholdings": (None, "2025-09-17")}
+        uf = self._run(companies, {"ritter_ipo\x1f2025-09-17:stubhubholdings", "ritter_ipo\x1f1995-04-13:cbtgroup"}, eras)
+        self.assertNotEqual(uf.find("cb\x1fstubhub"), uf.find("ritter_ipo\x1f2025-09-17:stubhubholdings"))
+        self.assertNotEqual(uf.find("sbir\x1fcbt"), uf.find("ritter_ipo\x1f1995-04-13:cbtgroup"))
+
+
+class HiddenLabelTests(unittest.TestCase):
+    def test_a_hidden_exit_tag_is_not_read_and_a_misspelt_one_is(self):
+        from vcgraph.connectors.portfolios import companies
+        html = ('<a href="https://foo.com/"><span>Foo</span>'
+                '<div class="exit-indicator w-condition-invisible">Acquired</div></a>'
+                '<a href="https://bar.com/"><span>Bar</span><div class="exit-indicator">Aquired</div></a>')
+        got = companies(html, "https://fund.vc/portfolio", "fund.vc")
+        self.assertEqual(got["foo.com"], "Foo")
+        self.assertIn('"exit": "acquired"', got["bar.com"])

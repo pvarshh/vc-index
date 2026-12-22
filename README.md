@@ -318,7 +318,12 @@ name, usually a sale or a rename, joins nothing. Neither a forward nor a match
 on a name alone joins companies of two eras: one that had exited or closed
 more than a year before the other was founded or first raised money
 (branch.com, Branch Media's until Facebook bought it in 2014, now forwards to
-Branch Insurance, founded 2017).
+Branch Insurance, founded 2017). A record on a subdomain joins the same name on
+the main domain (bj.ganji.com, Ganji). A venture-backed US listing from Ritter's
+IPO list (a name and a ticker) joins the one company of that name, or the one
+with a site when the others place nowhere else; a name under six letters needs
+the company's start, before the listing, and no company lists twice years
+apart.
 
 **Outcomes.** A company's status is its earliest reported terminal event (IPO,
 acquisition, closure) across sources; otherwise an inferred "presumed closed"
@@ -327,6 +332,8 @@ Where the dates can't say which came first:
 - A year-only date is no earlier than a full one in that year, and there an
   exit outranks a closure ("2013" against Apple's 2013-11-24 purchase of
   PrimeSense).
+- A closure Crunchbase's 2015 export gives no date of its own loses to any
+  sale or listing a source records (Divshot, bought by Google).
 - A merger with a blank-check company (SPAC) is the company's listing. One
   announced in the 18 months before the record and not yet seen completed is
   pending, and counts for nothing yet.

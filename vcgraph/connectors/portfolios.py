@@ -398,9 +398,26 @@ class _Links(HTMLParser):
         self._in_title = False
         self.heading = ""          # the latest section heading: "Acquired", "IPOs", ...
         self._h: list[str] | None = None
+        self._hidden: list[list] = []  # [tag, depth] of elements the page hides
+
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    @staticmethod
+    def hides(a: dict) -> bool:
+        """An element the page doesn't show: Webflow's w-condition-invisible
+        (The Mba Fund's 88 hidden "Acquired" tags), sr-only, display:none."""
+        cls = f" {a.get('class') or ''} "
+        return ("hidden" in a or (a.get("aria-hidden") or "").lower() == "true"
+                or re.search(r"\s(w-condition-invisible|sr-only|hidden|d-none|invisible)\s", cls) is not None
+                or re.search(r"display\s*:\s*none", a.get("style") or "", re.I) is not None)
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if tag not in self.VOID:
+            if self._hidden and self._hidden[-1][0] == tag:
+                self._hidden[-1][1] += 1
+            elif tag != "a" and self.hides(a):
+                self._hidden.append([tag, 1])
         if tag in self.CHROME:
             self.open[tag] += 1
         elif tag == "title":
@@ -415,6 +432,10 @@ class _Links(HTMLParser):
             self.cur["alt"] = a.get("alt") or a.get("title") or ""
 
     def handle_endtag(self, tag):
+        if self._hidden and self._hidden[-1][0] == tag:
+            self._hidden[-1][1] -= 1
+            if not self._hidden[-1][1]:
+                self._hidden.pop()
         if tag in self.CHROME and self.open[tag]:
             self.open[tag] -= 1
         elif tag == "title":
@@ -427,6 +448,8 @@ class _Links(HTMLParser):
             self._flush()
 
     def handle_data(self, data):
+        if self._hidden:
+            return
         if self._h is not None and data.strip():
             self._h.append(data.strip())
         if self.cur is not None and data.strip():
@@ -474,7 +497,8 @@ def _name(link: dict, d: str) -> str:
 # how a firm's own page marks an exit: a label in the company's card, or the
 # heading of the section it sits in. "Exited" and "Realized" are left out:
 # some firms file their failures there too.
-_EXIT_LABEL = re.compile(r"^\(?(acquired|merged|ipo|public)\)?$|^\(?acquired by\b|^(nasdaq|nyse|lse|tsx|asx)\s*[:\-]", re.I)
+_EXIT_LABEL = re.compile(r"^\(?(acquired|aquired|merged|ipo|public)\)?$|^\(?a?c?quired by\b|"
+                         r"^(nasdaq|nyse|lse|tsx|asx)\s*[:\-]", re.I)
 _EXIT_SECTION = re.compile(r"^(acquired|acquisitions|acquired companies|ipos?|public|public companies|"
                            r"listed companies)$", re.I)
 
@@ -496,7 +520,7 @@ def exit_label(link: dict) -> str | None:
     for t in link["text"]:
         t = " ".join(t.split())
         if _EXIT_LABEL.match(t):
-            return "acquired" if re.match(r"\(?(acquired|merged)", t, re.I) else "ipo"
+            return "acquired" if re.match(r"\(?(acquired|aquired|merged)", t, re.I) else "ipo"
     sec = " ".join((link.get("section") or "").split())
     if _EXIT_SECTION.match(sec):
         return "acquired" if re.match(r"acqui", sec, re.I) else "ipo"
