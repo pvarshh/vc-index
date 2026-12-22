@@ -330,7 +330,10 @@ Capital Europe's became Balderton's in 2007, and Greylock's Israel and London
 team became 83North in 2015. A company most of whose records place it in the
 US keeps the brand's own deal (uShip, of Austin, stays Benchmark's though a
 2015 record says the Netherlands); one US record against a foreign one doesn't
-(iYogi, of Gurgaon, which a 2013 record puts in New York).
+(iYogi, of Gurgaon, which a 2013 record puts in New York). A record whose city
+nearly every other record places in another country places the company nowhere
+(a failure list's Bolt, "India", in Tallinn), and the same file's
+`regional_not` keeps named companies with the brand (Troux, of Austin).
 Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
 domains, names and sites that a source we may share supplied. A site that
 forwards to another domain joins the company there when both have the same
@@ -352,8 +355,11 @@ need founding years at most a year apart: Ritter's 1961 maker isn't Israel's
 of 1966. No listing joins a company whose every site is on a domain the public
 could register only later (.co, .io, .app: alteonenergy.co is not Alteon's,
 listed in 1991) unless Wikidata names it, or on another country's domain when
-no record dates the company (insigniafinancial.com.au, known from one firm
-page, is not the Insignia Financial listed in 1993). A
+no record dates the company within two years of the listed one's founding
+(insigniafinancial.com.au, known from one firm page, is not the Insignia
+Financial listed in 1993). A record with the listing's ticker joins whatever
+its site, and a foreign issuer's listing (Ritter's ADRs: MetroGAS of Buenos
+Aires) may have its site abroad unless a record names another country. A
 company known only from firm pages takes no listing from before 2005, since
 those pages are recent and their Inference is inference.ai, not the Inference
 listed in 1995. An SBIR grantee joins only by a name that says more than its

@@ -32,7 +32,7 @@ from typing import Any
 from . import firstseen
 from .classify import classify
 from .connectors import all_connectors
-from .normalize import brands_agree, display_name, domain, firm_stem, firm_strict_key, name_key
+from .normalize import brands_agree, display_name, domain, firm_stem, firm_strict_key, iso3, name_key
 from .records import NOT_REDISTRIBUTED, ROOT, read_staging, staged_sources
 
 DB_PATH = ROOT / "data" / "vcgraph.sqlite"
@@ -598,26 +598,47 @@ def _apart(a: Span | None, b: Span | None) -> bool:
 _OLD_TLD = {"com", "net", "org", "edu", "gov", "mil", "int", "us", "biz", "info", "aero", "coop", "museum", "name", "pro"}
 _GENERIC_CC = {"io", "co", "ai", "me", "tv", "ly", "fm", "gg", "so", "to", "sh", "cc", "ws", "la", "vc", "sx"}
 _LATE_SITES_BEFORE = 2005
-_DATING = {"wikidata", "crunchbase2013", "crunchbase2015", "sbir", "sec_form_d", "sec_tickers", "sec_adv",
-           "cbinsights_unicorns"}
+# sources whose record is a company's own, dated in its time (the others date a
+# record only by a founding year they give)
+_DATING = {"wikidata", "sbir", "sec_form_d", "sec_tickers", "sec_adv"}
 
 
-def _not_its_site(ipo: int, nodes: list[str], companies: dict[str, dict]) -> bool:
+def _not_its_site(listing: str, nodes: list[str], companies: dict[str, dict]) -> bool:
     """Whether a listing can't be the company of a cluster by the sites it has: each
     on a top-level domain opened to the public after the listing (alteonenergy.co
     is not Alteon's, listed in 1991; a Wikidata item may name a company's later
     site, as BancFirst's bancfirst.bank), or each on another country's domain when
-    no record dates the cluster (insigniafinancial.com.au, only a firm page knows
-    it, is not the Insignia Financial listed in New York in 1993)."""
+    no record dates the cluster near the listed company's founding
+    (insigniafinancial.com.au, only a firm page knows it, is not the Insignia
+    Financial listed in New York in 1993). A record with the listing's ticker is
+    the company whatever its site (Grande Group's); a foreign issuer's listing (an
+    ADR: MetroGAS of Buenos Aires) expects a site abroad, unless a record places
+    the company in another country than its sites."""
+    me = companies[listing]
+    ipo = int(listing.split("\x1f", 1)[-1][:4])
     others = [companies[m] for m in nodes if companies[m]["source"] != "ritter_ipo"]
+    ticker = (me.get("ids") or {}).get("ticker")
+    if ticker and any((r.get("ids") or {}).get("ticker") == ticker for r in others):
+        return False
     tlds = {r["domain"].lower().rstrip(".").rsplit(".", 1)[-1] for r in others if r.get("domain")}
     if not tlds:
         return False
     late = all(t in _GENERIC_CC or len(t) > 2 and t not in _OLD_TLD for t in tlds)
     if late and ipo < _LATE_SITES_BEFORE and not any(r["source"] == "wikidata" for r in others):
         return True
-    abroad = all(len(t) == 2 and t not in _GENERIC_CC and t != "us" for t in tlds)
-    return abroad and not any(r["source"] in _DATING or isinstance(r.get("founded"), int) for r in others)
+    if not all(len(t) == 2 and t not in _GENERIC_CC and t != "us" for t in tlds):
+        return False
+    where = {iso3(t) for t in tlds}
+    if me.get("adr") and not any(r.get("country") and r["country"] not in where for r in others):
+        return False
+    founded = me.get("founded") if isinstance(me.get("founded"), int) and me["founded"] > 1800 else None
+
+    def dates(r: dict) -> bool:
+        if r["source"] in _DATING:
+            return True
+        f = r.get("founded")
+        return isinstance(f, int) and f > 1800 and (not founded or abs(f - founded) <= 2)
+    return not any(dates(r) for r in others)
 
 
 def _link_name_only(uf: UnionFind, companies: dict[str, dict], eras: dict[str, Span] | None = None) -> int:
@@ -664,8 +685,8 @@ def _link_name_only(uf: UnionFind, companies: dict[str, dict], eras: dict[str, S
                 members = defaultdict(list)
                 for x in companies:
                     members[uf.find(x)].append(x)
-            m = [(s, n) for s, n in m if s != "ritter_ipo" or not (y := n.split("\x1f", 1)[-1][:4]).isdigit()
-                 or not _not_its_site(int(y), members[anchor], companies)]
+            m = [(s, n) for s, n in m if s != "ritter_ipo" or not n.split("\x1f", 1)[-1][:4].isdigit()
+                 or not _not_its_site(n, members[anchor], companies)]
         # an item with a site of its own joins only where a country says it is the
         # same company: Civitas the French association (civitas-international.org)
         # is not playcivitas.io's game studio
@@ -881,7 +902,7 @@ def _link_listed(uf: UnionFind, companies: dict[str, dict], backed: set[str],
             mine = spans.get(me) or (None, None)
             mine = (mine[0] or n.split("\x1f", 1)[-1][:10], mine[1])
             if not (short or twice or plain or unplaced or trade or paged or _apart(mine, spans.get(anchor))
-                    or _not_its_site(int(ipo), members.get(anchor, []), companies)):
+                    or _not_its_site(n, members.get(anchor, []), companies)):
                 uf.union(me, anchor)
                 root = uf.find(me)
                 spans[root] = _join_span(spans.pop(me, None), spans.pop(anchor, None))
@@ -1544,8 +1565,10 @@ _STATE_TAIL = re.compile(r"/\s*[A-Za-z]{2,3}/?\s*$")
 
 
 def _city(c: str | None) -> str:
-    """'New York City' and 'New York', 'Saint Louis' and 'St. Louis' alike."""
-    c = re.sub(r"[^a-z ]", "", (c or "").lower())
+    """'New York City' and 'New York', 'Saint Louis' and 'St. Louis', 'Montréal,
+    Québec' and 'Montreal' alike."""
+    c = re.split(r"[,/]", unicodedata.normalize("NFKD", c or ""))[0]
+    c = re.sub(r"[^a-z ]", "", c.lower())
     c = re.sub(r"\s+city$", "", re.sub(r"\bsaint\b", "st", c).strip())
     return c.replace(" ", "")
 
@@ -1630,7 +1653,7 @@ def link_companies(companies: dict[str, dict], stats: Counter | None = None,
             # One ordinary word ("Olive") names many companies in a country: there
             # the city must agree too, so Columbus's Olive stays apart from San Francisco's.
             if _one_word(r["name"], k, words):
-                key += ((r.get("city") or "").strip().lower(),)
+                key += (_city(r.get("city")),)
             groups[key].append((r["source"], n))
     # Two different domained companies sharing a name make the name ambiguous.
     groups = {k: _same_era(cuf, _plain_filer(m, companies), companies, has_domain)
@@ -1685,9 +1708,13 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     stats["company_domains_borrowed"] = borrowed_domains(
         companies, page_buyers(firstseen.tracked_sources() & set(sources)))
     # venture-backed US listings, which join their company by name alone
-    backed = {_node("ritter_ipo", o["company_key"]) for o in read_staging("ritter_ipo", "outcome")
-              if re.match(r"U\.S\. IPO; (?:VC|growth-capital)-backed", o.get("detail") or "")} \
-        if "ritter_ipo" in sources else set()
+    backed = set()
+    for o in read_staging("ritter_ipo", "outcome") if "ritter_ipo" in sources else ():
+        n = _node("ritter_ipo", o["company_key"])
+        if re.match(r"U\.S\. IPO; (?:VC|growth-capital)-backed", o.get("detail") or ""):
+            backed.add(n)
+        if "; ADR;" in (o.get("detail") or "") and n in companies:
+            companies[n] = {**companies[n], "adr": True}  # a foreign issuer's depositary shares
     active: dict[str, set[str]] = {}
     eras = company_eras(sources, companies, active)
     cuf = link_companies(companies, stats, eras, backed, active)
@@ -1732,10 +1759,25 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     # a company most of whose sources place it in the US keeps a global brand's own
     # deal (uShip of Austin); one US office record (London's mySupermarket, Gurgaon's
     # iYogi in Crunchbase 2013 as New York) doesn't make a foreign company American
+    # a record whose city every other record naming it places in another country
+    # places its company nowhere (a failures list's Bolt: India, but Tallinn)
+    by_city: dict[str, Counter] = defaultdict(Counter)
+    for r in companies.values():
+        if r.get("country") and (c := _city(r.get("city"))):
+            by_city[c][r["country"]] += 1
+
+    def placed(r: dict) -> bool:
+        votes = by_city.get(_city(r.get("city")))
+        if not votes or sum(votes.values()) < 20:
+            return True
+        top, k = votes.most_common(1)[0]
+        return top == r["country"] or k < 0.9 * sum(votes.values())
     us_votes: Counter = Counter()
+    placed_in: dict[str, set[str]] = defaultdict(set)
     for n, r in companies.items():
-        if r.get("country") and n in company_id:
+        if r.get("country") and n in company_id and placed(r):
             us_votes[company_id[n]] += 1 if r["country"] == "USA" else -1
+            placed_in[company_id[n]].add(r["country"])
     us_records = {cid for cid, v in us_votes.items() if v > 0}
     del companies
 
@@ -1771,6 +1813,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
     activity: dict[str, list[tuple]] = defaultdict(list)
     regional, regional_since = _regional(fclusters, firms, firm_id)
     co_country = {row[0]: row[3] for row in company_rows}
+    kept = set(json.loads(DISTINCT_PATH.read_text()).get("regional_not", [])) if DISTINCT_PATH.exists() else set()
+    brand_kept = {row[0] for row in company_rows if row[2] in kept}
     for s in sources:
         rows = list(read_staging(s, "investment"))
         if s in track:
@@ -1785,7 +1829,8 @@ def build(db_path: Path = DB_PATH) -> dict[str, int]:
                 continue
             # Sequoia Capital's name on a Chinese company: Sequoia China's deal, once
             # there was a Sequoia China (a list of failures names its own firm)
-            if (s != "curated" and fid in regional and cid not in us_records
+            if (s != "curated" and fid in regional and cid not in us_records and cid not in brand_kept
+                    and co_country.get(cid) in placed_in.get(cid, ())
                     and (local := regional[fid].get(co_country.get(cid)))
                     and _in_years((r.get("date") or "")[:4], regional_since.get(local, (0, None)))):
                 fid = local

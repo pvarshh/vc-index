@@ -547,6 +547,38 @@ class ListedJoinLimitTests(unittest.TestCase):
         self.assertEqual(uf.find("wd\x1fbank"), uf.find(bank))    # Wikidata names its later site
         self.assertEqual(uf.find("cb\x1fmerus"), uf.find(merus))  # a dated record places it abroad
 
+    def test_foreign_issuers_tickers_and_founding_years_near_the_listing(self):
+        from vcgraph.resolve import _not_its_site
+        gas = "ritter_ipo\x1f1994-11-17:metrogas"
+        gran = "ritter_ipo\x1f2025-07-01:grandegrouphk"
+        one = "ritter_ipo\x1f2024-07-24:onestream"
+        first = "ritter_ipo\x1f1989-12-13:firstbrands"
+        c = {gas: {"name": "Metrogas", "adr": True, "source": "ritter_ipo"},
+             "fliar\x1fgas": {"name": "MetroGAS", "domain": "metrogas.com.ar", "country": "ARG", "source": "fliar"},
+             gran: {"name": "Grande Group", "founded": 2017, "ids": {"ticker": "GRAN"}, "source": "ritter_ipo"},
+             "fliar\x1fgran": {"name": "Grande Group", "domain": "grande.vi.it", "country": "HKG",
+                               "ids": {"ticker": "GRAN"}, "source": "fliar"},
+             one: {"name": "Onestream", "founded": 2012, "source": "ritter_ipo"},
+             "fliar\x1fone": {"name": "Onestream", "domain": "onestream.co.uk", "founded": 2017, "country": "GBR",
+                              "source": "fliar"},
+             first: {"name": "First Brands", "founded": 1977, "source": "ritter_ipo"},
+             "cb\x1ffirst": {"name": "Firstbrands", "domain": "firstbrands.de", "country": "DEU",
+                             "source": "crunchbase2015"}}
+        self.assertFalse(_not_its_site(gas, [gas, "fliar\x1fgas"], c))      # an ADR: a site abroad is expected
+        self.assertFalse(_not_its_site(gran, [gran, "fliar\x1fgran"], c))   # the same ticker
+        self.assertTrue(_not_its_site(one, [one, "fliar\x1fone"], c))       # founded five years apart
+        self.assertTrue(_not_its_site(first, [first, "cb\x1ffirst"], c))    # nothing dates the Berlin startup
+        c[gas] = {**c[gas], "adr": True}
+        c["fliar\x1fgas"] = {**c["fliar\x1fgas"], "country": "AUS"}       # a record says another country
+        self.assertTrue(_not_its_site(gas, [gas, "fliar\x1fgas"], c))
+
+    def test_city_names_compare_without_accents_regions_or_city(self):
+        from vcgraph.resolve import _city
+        self.assertEqual(_city("Montréal, Québec"), _city("Montreal"))
+        self.assertEqual(_city("New York City"), _city("new york"))
+        self.assertEqual(_city("Saint Louis"), _city("St. Louis"))
+        self.assertEqual(_city("Washington, D.C."), _city("Washington"))
+
 
 class HiddenLabelTests(unittest.TestCase):
     def test_a_hidden_exit_tag_is_not_read_and_a_misspelt_one_is(self):

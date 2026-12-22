@@ -1,5 +1,5 @@
 {
-  "_comment": "Firms that share a name stem or a mistaken id but are different firms. 'apart': records named like one entry never merge with records named like another (a record matches the longest entry its name starts with). 'source_names': what a source's bare name means there: India-only funding data says 'Matrix Partners' and 'Sequoia Capital' for the India funds, which are separate firms (now Z47 and Peak XV). 'regional': a global brand's bare name in any source, for a company in one of these countries, means its regional fund there: Crunchbase writes 'Sequoia Capital' for Sequoia China's and Sequoia India's deals, which those separate partnerships made. 'regional_until': a fund that took the brand's deals only before then, dated deals only (Benchmark Capital Europe became Balderton in 2007; Greylock's Israel and London team became 83North in 2015).",
+  "_comment": "Firms that share a name stem or a mistaken id but are different firms. 'apart': records named like one entry never merge with records named like another (a record matches the longest entry its name starts with). 'source_names': what a source's bare name means there: India-only funding data says 'Matrix Partners' and 'Sequoia Capital' for the India funds, which are separate firms (now Z47 and Peak XV). 'regional': a global brand's bare name in any source, for a company in one of these countries, means its regional fund there: Crunchbase writes 'Sequoia Capital' for Sequoia China's and Sequoia India's deals, which those separate partnerships made. 'regional_until': a fund that took the brand's deals only before then, dated deals only (Benchmark Capital Europe became Balderton in 2007; Greylock's Israel and London team became 83North in 2015). 'regional_not': companies (by domain) whose brand deals stay the brand's though a record places them abroad: Troux of Austin, which a 2015 record puts in Slough; GreenRoad, whose 2005 round was Benchmark's own.",
   "apart": [
     ["Trinity Ventures", "Trinity Capital"],
     ["Matrix Partners", "Matrix Partners India"],
@@ -78,5 +78,6 @@
     "Matrix Partners India": 2006,
     "Lightspeed China Partners": 2006,
     "Lightspeed India Partners": 2007
-  }
+  },
+  "regional_not": ["troux.com", "greenroad.com"]
 }
