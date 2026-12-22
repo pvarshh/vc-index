@@ -93,7 +93,15 @@ _NOT_BUYER_BASES = {"github.com", "gitlab.com", "bitbucket.org", "github.io", "g
                     "vercel.app", "netlify.app", "herokuapp.com", "framer.website", "ghost.io",
                     "tumblr.com", "blogspot.com", "hs-sites.com", "mailchi.mp", "crunchbase.com",
                     "producthunt.com", "f6s.com", "gust.com", "kickstarter.com", "indiegogo.com",
-                    "calendly.com", "aviasales.ru", "bit.ly", "linktr.ee"}
+                    "calendly.com", "aviasales.ru", "bit.ly", "linktr.ee",
+                    # a site builder's or host's own pages, a domain marketplace, an
+                    # ISP's mail portal: where a lapsed or hosted domain lands
+                    "bubble.io", "wpengine.com", "unstoppabledomains.com", "appypie.com",
+                    "frontiernet.net"}
+# a portal's section pages: a press release on finance.yahoo.com names no buyer
+_PORTAL_SECTIONS = re.compile(r"^(finance|news|money|frontier|mail|search)\.(yahoo|aol|msn)\.com$")
+# the path of a platform's error page or a domain's for-sale page
+_LANDING_PATH = re.compile(r"domain_not_supported|domain-not-found|/d/[\w-]+\.[a-z]{2,}|/for-sale|/buy-domain", re.I)
 # phrases only a parked or for-sale domain shows
 _PARKED = re.compile(
     r"(this domain (name )?(is|may be) for sale|buy (this|the) domain|domain (name )?(is )?for sale|"
@@ -660,9 +668,12 @@ def judge(d: str, r: dict, name: str | None) -> dict:
 def buyer_site(r: dict) -> str | None:
     """The domain a stranger's redirect leads to, when it could be a buyer's
     site: not a search page, app store, code host, store listing or hosted page."""
-    host = (urllib.parse.urlsplit(r.get("final") or "").hostname or "").lower()
+    parts = urllib.parse.urlsplit(r.get("final") or "")
+    host = (parts.hostname or "").lower()
     to = r.get("to")
     if not to or host in _NOT_BUYER_HOSTS or to in _NOT_BUYER_BASES or to in _HOSTING_HOSTS:
+        return None
+    if _PORTAL_SECTIONS.match(host) or _LANDING_PATH.search(parts.path or ""):
         return None
     return to
 

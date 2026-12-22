@@ -91,8 +91,9 @@ project collects itself:
   the target was founded the same year or after the company's last round, raised
   from the same firms after the company began, or shares the first or last five
   letters of the name (Kudi to nomba.com, Mint Labs to qmenta.com, Fuelpanda to
-  fleetpanda.com). Search pages, app stores, code hosts, store listings and
-  hosted pages are never buyers. A forward to a domain no record names gives no
+  fleetpanda.com). Search pages, app stores, code hosts, store listings, hosted
+  pages, site builders' own pages (bubble.io, wpengine.com), domain marketplaces,
+  portal section pages (finance.yahoo.com) and for-sale pages are never buyers. A forward to a domain no record names gives no
   verdict. In a sample of 50 such acquisitions, about 43 were right; the rest
   were renames the rules missed and domains a big company bought (gild.com to
   Gilead). Each result keeps

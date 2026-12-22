@@ -218,3 +218,13 @@ class LiquidationTests(unittest.TestCase):
         body = ("<title>Example Startup | Asset recovery</title><p>We help creditors recover assets held "
                 "in liquidation proceedings.</p>" + "<p>Example Startup serves lenders.</p>" * 30)
         self.assertEqual(run({HOME: (200, HOME, body)}, name="Example Startup")["v"], "alive")
+
+
+class BuyerSiteTests(unittest.TestCase):
+    def test_hosts_portals_and_for_sale_pages_are_no_buyer(self):
+        from vcgraph.connectors.websites import buyer_site
+        self.assertIsNone(buyer_site({"final": "https://bubble.io/domain_not_supported", "to": "bubble.io"}))
+        self.assertIsNone(buyer_site({"final": "https://wpengine.com/", "to": "wpengine.com"}))
+        self.assertIsNone(buyer_site({"final": "https://finance.yahoo.com/news/x.html", "to": "yahoo.com"}))
+        self.assertIsNone(buyer_site({"final": "https://www.example-market.com/d/wayviz.com", "to": "example-market.com"}))
+        self.assertEqual(buyer_site({"final": "https://www.salesforce.com/", "to": "salesforce.com"}), "salesforce.com")

@@ -470,3 +470,11 @@ class RenameAndBorrowedDomainTests(unittest.TestCase):
         self.assertEqual(borrowed_domains(companies, buyers), 1)
         self.assertIsNone(companies["accel\x1fkrux"]["domain"])
         self.assertEqual(companies["accel\x1fdealer"]["domain"], "dealer.com")
+
+
+class AfterExitTests(unittest.TestCase):
+    def test_only_a_dated_round_after_the_exit_makes_a_holding_post_exit(self):
+        from vcindex.index import _after_exit
+        self.assertTrue(_after_exit(2010, "2017-03-01"))   # Vivo into Amyris, after its listing
+        self.assertFalse(_after_exit(2010, "2008-05-01"))
+        self.assertFalse(_after_exit(2010, ""))            # a board seat or a page listing can't say
