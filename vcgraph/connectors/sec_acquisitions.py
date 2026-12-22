@@ -61,7 +61,8 @@ _LEGAL = re.compile(r",?\s+\b(inc|incorporated|corp|corporation|co|company|llc|l
 
 def _words() -> set[str]:
     try:
-        return {w.strip().lower() for w in open("/usr/share/dict/words", encoding="utf-8", errors="ignore")}
+        with open("/usr/share/dict/words", encoding="utf-8", errors="ignore") as f:
+            return {w.strip().lower() for w in f}
     except OSError:
         return set()
 

@@ -15,7 +15,8 @@ endpoint as fallback), cached as gzipped CSV under ``data/raw/wikidata/``:
 3. Outcomes: companies and organizations with an official website (P856, any
    rank) or a Crunchbase ID (P2088) that were dissolved (P576), went bankrupt
    or into liquidation (P793), merged into another company (P7888), changed
-   hands (P127 / P749 with a start date, P793 takeover), or are listed on a
+   hands (P127 / P749 with a start date, or without one when a person founded
+   the company and the owner is older; P793 takeover), or are listed on a
    stock exchange (P414). One outcome per company: closed > acquired > ipo,
    with conservative rules (see ``_outcome``). ``as_of`` is the fetch date.
 
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
 import http.client
 import json
 import re
@@ -269,16 +271,27 @@ def _write_gz(path, body: bytes) -> None:
     tmp.replace(path)
 
 
+def _qkey(query: str) -> str:
+    return hashlib.sha1(query.encode()).hexdigest()[:16]
+
+
+def _fresh(rel: str, query: str, manifest: dict) -> bool:
+    """A cached file answers this exact query: the same items and the same
+    question. A file is reused by name, so a seed set or query that changed
+    since (a new seed signal shifts every batch) must not reuse it."""
+    return (_RAW / rel).exists() and manifest["files"].get(rel, {}).get("q") == _qkey(query)
+
+
 def _cached(rel: str, query: str, *, prefer: str = "wdqs", manifest: dict,
             rounds: int = 4) -> None:
     path = _RAW / rel
-    if path.exists():
+    if _fresh(rel, query, manifest):
         return
     t = time.time()
     body, ep = _run(query, prefer, rounds)
     _write_gz(path, body)
     rows = body.count(b"\n") - 1
-    manifest["files"][rel] = {"endpoint": ep, "rows": rows,
+    manifest["files"][rel] = {"endpoint": ep, "rows": rows, "q": _qkey(query),
                               "seconds": round(time.time() - t, 1)}
     _save_manifest(manifest)
     _log(f"{rel}: {rows} rows via {ep} in {time.time() - t:.1f}s")
@@ -292,25 +305,41 @@ def _save_manifest(manifest: dict) -> None:
 
 
 def _batched(rel_dir: str, qids: list[str], template, *, manifest: dict,
-             size: int = _BATCH) -> None:
+             size: int = _BATCH, live: set[str] | None = None) -> None:
     """Run ``template(values)`` over ``qids`` in batches; halve a batch that
-    keeps failing on both endpoints."""
+    keeps failing on both endpoints. Files under ``rel_dir`` that this run
+    did not produce or reuse (a batch from an older, different item list) are
+    removed, so nothing stale is read back."""
+    top = live is None
+    live = set() if top else live
     for n, start in enumerate(range(0, len(qids), size)):
         chunk = qids[start:start + size]
         rel = f"{rel_dir}/b{size}_{n:04d}.csv.gz"
-        try:
-            # Big batches fail fast and get split; small ones retry harder.
-            _cached(rel, template(_values(chunk)), manifest=manifest,
-                    rounds=1 if len(chunk) > 200 else 4)
-        except _QueryFailed:
-            if len(chunk) <= 50:
-                raise
-            _log(f"{rel} failed; splitting")
-            half = len(chunk) // 2
-            _batched(f"{rel_dir}/b{size}_{n:04d}", chunk[:half], template,
-                     manifest=manifest, size=half)
-            _batched(f"{rel_dir}/b{size}_{n:04d}", chunk[half:], template,
-                     manifest=manifest, size=half)
+        query = template(_values(chunk))
+        rec = manifest["files"].get(rel, {})
+        if not (rec.get("split") and rec.get("q") == _qkey(query)):
+            try:
+                # Big batches fail fast and get split; small ones retry harder.
+                _cached(rel, query, manifest=manifest, rounds=1 if len(chunk) > 200 else 4)
+                live.add(rel)
+                continue
+            except _QueryFailed:
+                if len(chunk) <= 50:
+                    raise
+                _log(f"{rel} failed; splitting")
+                manifest["files"][rel] = {"split": True, "q": _qkey(query)}
+                _save_manifest(manifest)
+        # the halves as batches 0 and 1 of a sub-folder (each half once had
+        # the same file name, so the second was never read)
+        _batched(f"{rel_dir}/b{size}_{n:04d}", chunk, template,
+                 manifest=manifest, size=-(-len(chunk) // 2), live=live)
+    if top:
+        for path in (_RAW / rel_dir).rglob("*.csv.gz"):
+            rel = path.relative_to(_RAW).as_posix()
+            if rel not in live:
+                path.unlink()
+                manifest["files"].pop(rel, None)
+        _save_manifest(manifest)
 
 
 def _values(qids: list[str]) -> str:
@@ -376,6 +405,9 @@ _SIGNALS = {
     "merged": "?i wdt:P7888 ?x .",
     "owned_since": "?i p:P127 ?s . ?s pq:P580 ?x .",
     "parent_since": "?i p:P749 ?s . ?s pq:P580 ?x .",
+    # owned with no start date, by a company people founded (Looker, Postmates)
+    "owned_founded": "?i wdt:P127 ?x . ?i wdt:P112 ?f . ?f wdt:P31 wd:Q5 .",
+    "parent_founded": "?i wdt:P749 ?x . ?i wdt:P112 ?f . ?f wdt:P31 wd:Q5 .",
     "discontinued": "?i wdt:P2669 ?x .",
     "defunct_class": f"?i wdt:P31 wd:{_DEFUNCT_CLASS} .",
     "events": "VALUES ?e { %s } ?i wdt:P793 ?e ." % " ".join(
@@ -426,6 +458,8 @@ def _q_facts(values: str) -> str:
         'OPTIONAL { ?s pqv:P585 ?vn . ?vn wikibase:timeValue ?t ; wikibase:timePrecision ?pr } '
         'BIND("P7888" AS ?p) }',
         '{ ?i wdt:P1366|wdt:P156 ?v . BIND("successor" AS ?p) }',
+        # a person among the founders: a startup, not a unit its parent set up
+        '{ ?i wdt:P112 ?v . ?v wdt:P31 wd:Q5 . BIND("founder_human" AS ?p) }',
         '{ ?i wdt:P178|wdt:P176|wdt:P123|wdt:P137 ?v . BIND("maker" AS ?p) }',
         '{ ?i p:P127 ?s . ?s ps:P127 ?v ; wikibase:rank ?rk . '
         'FILTER(?rk != wikibase:DeprecatedRank) '
@@ -483,12 +517,24 @@ def fetch(refresh: bool = False) -> None:
     manifest.setdefault("as_of", _date_cls.today().isoformat())
     manifest.setdefault("files", {})
     _save_manifest(manifest)
+    manifest.pop("complete", None)
     t0 = time.time()
     try:
         _fetch_all(manifest)
+        manifest["complete"] = _date_cls.today().isoformat()
     finally:
         _save_manifest(manifest)
     _log(f"fetch complete in {time.time() - t0:.0f}s; endpoint stats {dict(_stats)}")
+
+
+def incomplete() -> bool:
+    """True when the last pull stopped before its last batch: the next refresh
+    resumes it rather than waiting for the monthly one (a pull cut short on
+    2026-12-09 left two thirds of the companies' outcomes unread for weeks)."""
+    try:
+        return not json.loads(_MANIFEST.read_text()).get("complete")
+    except (OSError, ValueError):
+        return True
 
 
 def _fetch_all(manifest: dict) -> None:
@@ -646,12 +692,24 @@ def _website(f: dict) -> str | None:
 
 
 def _site_domain(f: dict) -> str | None:
-    """Domain of the best home-page-like website."""
+    """Domain of the best home-page-like website; a language edition
+    (de.smartsheet.com) gives way to the site it belongs to (smartsheet.com)."""
+    roots = {_root_domain(s.get("v")) for s in f.get("P856", ())} - {None}
     stmts = sorted((s for s in f.get("P856", ()) if _root_domain(s.get("v"))),
-                   key=lambda s: (s.get("x", "").endswith("DeprecatedRank"),
+                   key=lambda s: (any(_root_domain(s["v"]).endswith("." + r) for r in roots),
+                                  s.get("x", "").endswith("DeprecatedRank"),
                                   not s.get("x", "").endswith("PreferredRank"),
                                   bool(s.get("t"))))
-    return _root_domain(stmts[0]["v"]) if stmts else None
+    if not stmts:
+        return None
+    d = _root_domain(stmts[0]["v"])
+    head, _, rest = d.partition(".")
+    # the only listed site is a language edition: the company's own domain
+    return rest if (head in _LANG_HOSTS and rest.count(".") >= 1
+                    and rest.split(".")[0] not in ("com", "org", "net", "co", "gov", "edu", "ac", "or", "ne")) else d
+
+
+_LANG_HOSTS = frozenset("de fr es it ja jp nl pt ru zh cn ko kr pl sv da fi nb tr ar he cs hu el ro".split())
 
 
 def _all_domains(f: dict) -> set[str]:
@@ -836,7 +894,8 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
               that was discontinued (P2669).
     acquired: takeover / merger events (P793), merged into (P7888), or an
               owner / parent organization (P127 / P749) whose start date is
-              after the company's founding, held by an organization that
+              after the company's founding (or, undated, of a company a person
+              founded, by an owner older than it), held by an organization that
               existed before then, is not a government, a person, the
               company's own legal entity, or (without a >= 50% share) a
               financial investor or one of several co-owners.
@@ -890,19 +949,27 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
         tq = s["v"]
         tf = facts.get(tq, {})
         start = _time(s.get("t"), s.get("pr"))
-        if not start or tq == qid or not inception or not ok(start):
+        if tq == qid or not inception:
             continue
-        if not (_year(start) > _year(inception) or
-                (_year(start) == _year(inception) and len(start) >= 7 and len(inception) >= 7
-                 and _later(start, inception))):
-            continue
+        if start:
+            if not ok(start) or not (_year(start) > _year(inception) or
+                                     (_year(start) == _year(inception) and len(start) >= 7
+                                      and len(inception) >= 7 and _later(start, inception))):
+                continue
+        else:
+            # no start date: an acquisition only when people founded the company
+            # and the owner existed first (Looker under Google; not AWS, which
+            # Amazon set up, nor Calico under the younger Alphabet)
+            o_inc = _inception(tf)
+            if not f.get("founder_human") or not o_inc or _year(o_inc) >= _year(inception):
+                continue
         if cls.is_human(tf):
             continue
         ttype = cls.firm_type(tf)
         if ttype == "government":
             continue
         t_inc = _inception(tf)
-        if t_inc and _year(t_inc) >= _year(start):
+        if start and t_inc and _year(t_inc) >= _year(start):
             continue  # holding company created for a restructuring (Alphabet/Google)
         tk, nk = name_key(tlabel(tq)), name_key(name)
         if tk and nk and (tk.startswith(nk) or nk.startswith(tk)):
@@ -917,7 +984,7 @@ def _outcome(qid: str, f: dict, facts: dict, cls: _Classes, as_of: str,
             if len(same_time) > 1:
                 continue  # several co-owners at once: a consortium or a round
         acq.append((start, f"{'owned by' if p == 'P127' else 'parent organization'} "
-                           f"{tlabel(tq)} ({tq}, {p}) since {start}"))
+                           f"{tlabel(tq)} ({tq}, {p}) " + (f"since {start}" if start else "(no start date)")))
 
     listed = [s for s in f.get("P414", ()) if s.get("v")]
     if listed or ipo_dates:
@@ -1057,6 +1124,9 @@ def parse() -> dict[str, int]:
         for q in sorted(firm_qids, key=_qnum):
             f = facts.get(q, {})
             name = names.get(q, q)
+            if name == q:
+                stats["skipped_no_label"] += 1
+                continue  # no name in any language: nothing a reader could use
             website = _website(f)
             t = cls.firm_type(f, firm_seeds.get(q, set()))
             if t is None:
@@ -1074,6 +1144,9 @@ def parse() -> dict[str, int]:
         for q in sorted(company_qids, key=_qnum):
             f = facts.get(q, {})
             name = names.get(q, q)
+            if name == q:
+                stats["skipped_no_label"] += 1
+                continue  # no name in any language: nothing a reader could use
             dom = company_domain.get(q)
             cats = []
             for s in f.get("P452", ()):
@@ -1094,6 +1167,8 @@ def parse() -> dict[str, int]:
                 w.write({"kind": "outcome", "company_key": q, **out})
 
         for (inv, c), dates in sorted(links.items(), key=lambda kv: (_qnum(kv[0][0]), _qnum(kv[0][1]))):
+            if names.get(inv, inv) == inv or names.get(c, c) == c:
+                continue  # a side without a name was left out above
             if len(dates) > 1:
                 dates = {d for d in dates if d}
             for d in sorted(dates, key=lambda x: x or ""):

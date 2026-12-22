@@ -61,7 +61,9 @@ project collects itself:
   connectors, whose data isn't redistributed.
 - **Our website check** (`websites`): we visit every company's domain. Dead
   means the domain no longer resolves, is parked or for sale, shows only a
-  hosting placeholder or a Cloudflare "origin gone" page, says it shut down, or
+  hosting placeholder or a Cloudflare "origin gone" page, now sells gambling or
+  the like under a title that doesn't name the company (clinkle.com: "Betting
+  Sites – Top-Rated Legal Online Betting Platforms"), says it shut down, or
   no server answers at all (bare domain and www) on two attempts, the second
   with a 25-second timeout. A notice counts only when the company is its
   subject ("Acme is shutting down", "We've been acquired"), not "attack
@@ -160,7 +162,7 @@ whose robots.txt asks agents like this one to stay out (First Round, Hustle
 Fund) are not read, live or archived, and appear only through other sources.
 
 SEC connectors need a declared contact: set `VCGRAPH_USER_AGENT` before
-`fetch sec_adv`, `fetch sec_form_d` and `fetch sec_acquisitions` (SEC
+`fetch sec_adv`, `fetch sec_form_d`, `fetch sec_tickers` and `fetch sec_acquisitions` (SEC
 fair-access rules). It is sent to sec.gov hosts only; every other request,
 to firm and company sites and the archives, sends a generic client name.
 
@@ -284,7 +286,10 @@ on normalized name, plus `data/curated/firm_aliases.json`; firms listed in
 `data/curated/firm_distinct.json` (Trinity Ventures and Trinity Capital, Matrix
 Partners and Matrix Partners India) never merge, whatever rule would join them.
 Our own checks (website, DNS, SEC acquisitions, portfolio pages) start only from
-domains, names and sites that a source we may share supplied.
+domains, names and sites that a source we may share supplied. A site that
+forwards to another domain joins the company there when both have the same
+name (notion.so to notion.com, lyft.me to lyft.com); a forward to a different
+name, usually a sale or a rename, joins nothing.
 
 **Outcomes.** A company's status is its earliest reported terminal event (IPO,
 acquisition, closure) across sources; otherwise an inferred "presumed closed"
@@ -301,6 +306,16 @@ Later records can set a reported event aside:
   stakes recorded as purchases and spin-outs (Fanatics), while a namesake whose
   rounds only start years later (another "Slide") leaves the real acquisition
   standing.
+- A unicorn's acquisition that only fliar records, at no price or under half
+  the company's listed valuation: fliar files minority stakes and namesakes'
+  deals as purchases (an audit found 17 of 27 such unicorn "acquisitions"
+  wrong: NVIDIA's stake in Revolut, Prosus's in Rapido).
+
+A company that trades on a U.S. exchange today, by SEC's list of listed
+companies, is alive whatever its old domain shows; when Ritter's IPO list holds
+the same ticker under the same name, that IPO and its date are its exit. A firm
+whose first recorded round in a company came after the company went public or
+was sold holds no startup there, and the holding is left out.
 
 ## The index
 
@@ -358,6 +373,7 @@ are in [DATA-LICENSE.md](DATA-LICENSE.md). The code is MIT-licensed.
 | Firm portfolio pages (`portfolios`) | every company a firm lists on its website now, or in any yearly Internet Archive copy; ~11k firm sites seeded from `data/curated/portfolios.json` and every firm website other sources hold | facts read from public pages; sites whose robots.txt refuses AI agents are skipped |
 | YC directory, accelerator and firm sites | portfolios with each company's status | public pages |
 | SEC Form D and ADV | funds, sizes, managers (needs `VCGRAPH_USER_AGENT` with a contact, as SEC requires) | public domain |
+| SEC company tickers | which of those SEC filers trade on an exchange today, matched to Ritter's IPO dates by ticker and name | public domain |
 
 More connectors (accelerator portfolios, SEC Form D and ADV, other open
 datasets) are documented in `docs/SOURCES.md`, along with the paid sources a

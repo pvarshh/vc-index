@@ -15,9 +15,11 @@ the page's "Current Status" filter (Active / Acquired / IPO):
 ("Acquired", "IPO", "SPAC") with short descriptions ("by Microsoft",
 "NASDAQ: TEAM").
 
-Status mapping (stated by Accel, as of the fetch date): the latest exit type
-(Acquired -> acquired; IPO / SPAC -> ipo) wins; otherwise ``currentStatus``
-true -> operating. A company with neither gets no outcome. No exit dates.
+Status mapping (stated by Accel, as of the fetch date): the first exit type
+(Acquired -> acquired; IPO / SPAC -> ipo) wins, since that is when Accel's
+fund could sell (Cloudera's IPO, not its later buyout); otherwise
+``currentStatus`` true -> operating. A company with neither gets no outcome.
+No exit dates.
 
 Terms: accel.com robots.txt disallows only /admin/ and /api/ (neither used).
 The terms (https://privacy.accel.com/policies, "Legal Terms & Disclosures")
@@ -177,7 +179,7 @@ def _outcome(c: dict[str, Any]) -> tuple[str, str] | None:
              (_s(c.get("secondaryExitType")), _s(c.get("secondExitDescription")))]
     exits = [(k, d) for k, d in exits if k]
     detail = "; ".join(f"{k} {d}".strip() for k, d in exits)
-    for kind, _ in reversed(exits):  # the later exit is the current status
+    for kind, _ in exits:  # the first exit is the investors' exit
         status = _exit_status(kind)
         if status:
             return status, detail[:120]

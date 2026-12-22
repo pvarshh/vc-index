@@ -127,6 +127,10 @@ _FRAMES = {"jotform.com", "amazonaws.com", "cloudfront.net", "typeform.com", "go
 # a domain taken over for spam (sports streams, casinos, essays)
 _SQUAT = re.compile(r"(xoilac|casino|slot|gacor|togel|judi|sbobet|bandar|poker|betting|\bbet|essay|"
                     r"viagra|replica|escort|porn|payday|loan)", re.I)
+# a page title selling gambling and the like: what a lapsed domain's buyer puts up
+_SPAM_TITLE = re.compile(r"\b(betting|casinos?|slots?|slot gacor|gambling|sportsbook|judi|togel|bandar|"
+                         r"situs|sbobet|pokies|payday loans?|escorts?|essay writing|viagra|cialis|"
+                         r"replica watches|bookmakers?)\b", re.I)
 _LEAD_INS = {"today", "now", "sadly", "unfortunately", "so", "and", "but", "hi", "hello", "everyone",
              "friends", "customers", "update", "important", "announcement", "news", "notice"}
 
@@ -409,6 +413,7 @@ def _mentions(body: str, title: str, text: str, domain: str, name: str) -> bool:
     return not keys or any(k in hay for k in keys)
 
 
+_LEGAL_WORDS = {"inc", "llc", "ltd", "corp", "co", "ag", "sa", "gmbh", "plc", "bv", "pvt", "the", "gaming"}
 _GENERIC_WORDS = set("""technology technologies network networks capital group labs systems software
 solutions global digital media health energy services partners holdings international company
 interactive mobile online games studio studios ventures limited corporation""".split())
@@ -536,6 +541,20 @@ def judge(d: str, r: dict, name: str | None) -> dict:
     the site again. A redirect checked before targets were tested for the
     company's name is judged by the target's domain alone."""
     v, why = r.get("v"), r.get("why")
+    if v == "alive" and name and _SPAM_TITLE.search(r.get("title") or ""):
+        from ..normalize import name_key
+        label = re.escape(d.split(".")[0])
+        # Betsperts' own betting site names itself, Card Player Media's says
+        # "Card Player", gig.com's "GiG Software"; "ankeena.com – slot online"
+        # only repeats the domain (lower case, as an address; "Cherry.se" is a brand)
+        title = re.sub(rf"(www\.)?{re.escape(d)}", " ", r["title"])
+        core = " ".join(w for w in re.findall(r"[A-Za-z0-9]+", name)
+                        if w.lower() not in _GENERIC_WORDS | _LEGAL_WORDS)
+        keys = {k for k in (name_key(name), name_key(core)) if len(k) >= 4}
+        if not any(k in name_key(title) for k in keys) and \
+                not (len(label) >= 3 and re.search(rf"\b{label}\b(?!\.)", title, re.I)):
+            return {**r, "v": "dead", "why": "squatted",
+                    "ev": f"the domain now serves an unrelated site: {r['title']}"[:300]}
     if v == "moved":
         framed = (r.get("ev") or "").startswith("the page frames")
         final = urllib.parse.urlsplit(r.get("final") or "").hostname
@@ -583,7 +602,10 @@ def parse() -> dict[str, int]:
             v = r.get("v")
             if v not in ("dead", "acquired", "moved", "alive", "repurposed"):
                 continue
-            w.write({"kind": "company", "key": d, "name": d, "domain": d, "ids": {"domain": d}})
+            rec = {"kind": "company", "key": d, "name": d, "domain": d, "ids": {"domain": d}}
+            if v == "moved" and r.get("to") and r["to"] != d:
+                rec["moved_to"] = r["to"]  # the resolver joins it to a same-named company there
+            w.write(rec)
             if v == "repurposed":
                 continue  # a site that no longer names the company is often a rename or merger: no verdict
             if v == "dead":

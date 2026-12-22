@@ -11,7 +11,7 @@ removed.
 
 Status mapping (stated by Sequoia, as of the fetch date): an "IPO" / "Direct
 Listing" / "SPAC" milestone -> ipo, "Acquired" / "Merged" -> acquired, with
-the milestone year as the outcome date. Companies without an exit milestone
+the milestone year as the outcome date; of two exits, the first. Companies without an exit milestone
 get no outcome: the page does not say they are operating. No entry stage is
 given, so investments have round_type "unknown".
 
@@ -165,8 +165,11 @@ def parse() -> dict[str, int]:
             w.write({"kind": "investment", "firm_key": FIRM_KEY, "company_key": key,
                      "date": str(partnered) if partnered else None, "round_type": "unknown"})
             exits = [(label, year) for label, year in ms.items() if label in _EXIT]
+            # the first exit is the investors' exit (Kayak's 2012 IPO, not its
+            # 2013 sale); one dated before Sequoia partnered is a slip on the page
+            valid = [e for e in exits if not partnered or e[1] >= partnered] or exits
             if exits:
-                label, year = max(exits, key=lambda e: e[1])  # the latest exit is current
+                label, year = min(valid, key=lambda e: e[1])
                 w.write({"kind": "outcome", "company_key": key, "status": _EXIT[label],
                          "as_of": as_of, "basis": "reported", "date": str(year),
                          "detail": "; ".join(f"{l.title() if l != 'ipo' else 'IPO'} {y}"

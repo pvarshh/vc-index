@@ -75,7 +75,7 @@ _FIELDS: dict[str, dict[str, bool]] = {
              "aum_usd": False, "ids": False, "aliases": False},
     "company": {"key": True, "name": True, "domain": False, "country": False,
                 "city": False, "category": False, "founded": False,
-                "funding_total_usd": False, "ids": False},
+                "funding_total_usd": False, "ids": False, "moved_to": False},
     "investment": {"firm_key": True, "company_key": True, "date": False,
                    "round_type": False, "round_code": False,
                    "round_amount_usd": False, "round_key": False,

@@ -218,6 +218,11 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
     with `counted` False when the only evidence is the firm's current website."""
     share = trackers(db)
     status = _statuses(db, share)
+    # a firm that first bought in after the company went public or was sold
+    # bought a listed share or a subsidiary's, not a startup: no holding
+    exited = {cid: int(d[:4]) for cid, d in db.execute(
+        "SELECT company_id, date FROM company_status WHERE status IN ('ipo', 'acquired') AND date IS NOT NULL")
+        if d and d[:4].isdigit()}
     country = dict(db.execute("SELECT id, country FROM company"))
     names = dict(db.execute("SELECT id, name FROM company"))
     # companies our own website check reached a verdict on, dead or alive (never
@@ -282,6 +287,8 @@ def load_holdings(db: sqlite3.Connection) -> dict[str, list[Holding]]:
             continue
         s, rs = status.get(cid, ("operating", None))
         year = int(date[:4]) if date else None
+        if year and cid in exited and year > exited[cid] and s in ("ipo", "acquired"):
+            continue
         _, odate, ost = first_open.get((fid, cid), (None, None, None))
         out[fid].append(Holding(cid, year, st, s, rs, country.get(cid),
                                 tracked.get(cid, "untracked"), cid in checkable, prov < 2,

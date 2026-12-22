@@ -496,9 +496,12 @@ def _link_name_only(uf: UnionFind, companies: dict[str, dict]) -> int:
     """Name alone, for distinctive names: joins a firm's portfolio-page record (a
     domain, no country) with a dataset's record of the same company that has no
     domain ('Acopia Networks', acquired, in Crunchbase). Only when exactly one
-    record cluster with that name has a domain, and known countries agree."""
+    record cluster with that name has a domain (one only Wikidata gives doesn't
+    count), and no two clusters' known countries are disjoint."""
     words = _dictionary()
-    has_domain = {uf.find(n) for n, r in companies.items() if r.get("domain")}
+    # a domain only Wikidata gives (contacts.com for 1-800 Contacts, towerjazz.com
+    # for Tower Semiconductor) is no rival: the item is the same notable company
+    has_domain = {uf.find(n) for n, r in companies.items() if r.get("domain") and r["source"] != "wikidata"}
     groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for n, r in companies.items():
         nm = r.get("name") or ""
@@ -513,10 +516,57 @@ def _link_name_only(uf: UnionFind, companies: dict[str, dict]) -> int:
         roots = {uf.find(n) for _, n in m}
         if len(roots) < 2 or len(roots & has_domain) != 1:
             continue
-        if len({companies[n].get("country") for _, n in m} - {None, ""}) > 1:
+        # clusters whose known countries never overlap are different companies;
+        # one cluster may carry two (WalkMe: USA in Crunchbase, ISR in Wikidata)
+        by_root: dict[str, set[str]] = defaultdict(set)
+        for _, n in m:
+            if c := companies[n].get("country"):
+                by_root[uf.find(n)].add(c)
+        sets = [v for v in by_root.values() if v]
+        if any(not (x & y) for i, x in enumerate(sets) for y in sets[i + 1:]):
             continue
         keep[k] = m
     return _link_unambiguous(uf, keep)
+
+
+_DOMAINISH = re.compile(r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}", re.I)
+
+
+def _link_moved(uf: UnionFind, companies: dict[str, dict]) -> int:
+    """A site that forwards to another domain is the same company when the
+    record holding that domain has the same name: notion.so -> notion.com,
+    airnbnb.com -> airbnb.com, lyft.me -> lyft.com. A forward to a different
+    name (a sale, a rename), or to a record holding other names too, decides
+    nothing here."""
+    by_domain: dict[str, set[str]] = defaultdict(set)
+    for n, r in companies.items():
+        if d := (r.get("domain") or (r.get("ids") or {}).get("domain")):
+            by_domain[d.lower()].add(n)
+    names: dict[str, set[str]] = defaultdict(set)
+    for n, r in companies.items():
+        nm = r.get("name") or ""
+        if nm and not _DOMAINISH.fullmatch(nm.strip()) and len(k := name_key(nm)) >= 3:
+            names[uf.find(n)].add(k)
+    links = 0
+    for n, r in companies.items():
+        to = (r.get("moved_to") or "").lower()
+        if not to:
+            continue
+        a = uf.find(n)
+        targets = {uf.find(t) for t in by_domain.get(to, ())}
+        if len(targets) != 1:
+            continue
+        b = targets.pop()
+        na, nb = names.get(a, set()), names.get(b, set())
+        # every name on one side is on the other: a record that already mixes in
+        # a namesake (zoom.com, once ZOOM Technologies) joins nothing
+        if a == b or not na or not nb or not (na <= nb or nb <= na):
+            continue
+        uf.union(a, b)
+        root = uf.find(a)
+        names[root] = names.pop(a, set()) | names.pop(b, set())
+        links += 1
+    return links
 
 
 def _priority(source: str) -> int:
@@ -731,8 +781,14 @@ LIFE_AFTER_ACQUISITION = 2  # dated rounds after that which show the company sta
 
 class Life(str):
     """The latest date a company was certainly alive (compares as that date);
-    `dated` holds every such (date, source)."""
+    `dated` holds every such (date, source); `early` the first early-stage round.
+    """
     dated: tuple[tuple[str, str], ...] = ()
+    early: str | None = None
+
+
+# rounds a company raises before it goes public or is sold, never after
+EARLY_ROUNDS = frozenset({"pre_seed", "seed", "angel", "accelerator"})
 
 
 def sign_of_life(investments: list[tuple], outcomes: list[dict]) -> Life | None:
@@ -742,20 +798,26 @@ def sign_of_life(investments: list[tuple], outcomes: list[dict]) -> Life | None:
     Investments are (source, date, round_key[, round_type]). A unicorn list is no
     evidence: it carried Greensill four years after its collapse."""
     dated: set[tuple[str, str]] = set()
+    early: list[str] = []
     for src, date, rkey, *rest in investments:
         rtype = rest[0] if rest else None
         if not date or len(date) < 7 or src == "curated" or (rkey or "").startswith("listed:") \
                 or (rtype or "") in NOT_LIFE:
             continue
         dated.add((_year_before(date) if src == "sec_form_d" else date, src))
+        if rtype in EARLY_ROUNDS and src != "fliar":  # fliar joins namesakes' seed rounds by name
+            early.append(date)
     for o in outcomes:
         if o["status"] == "operating" and o["basis"] == "reported" and o.get("as_of") \
                 and o.get("source") == "sec_form_d":
             dated.add((_year_before(o["as_of"]), "sec_form_d"))
+        elif o.get("source") == "sec_tickers" and o.get("as_of"):
+            dated.add((o["as_of"], "sec_tickers"))  # trading on an exchange that day
     if not dated:
         return None
     life = Life(max(d for d, _ in dated))
     life.dated = tuple(sorted(dated))
+    life.early = min(early) if early else None
     return life
 
 
@@ -794,15 +856,52 @@ def superseded(o: dict, outs: list[dict], life: str | None) -> bool:
         return True
     if any(x["status"] == "ipo" and x["basis"] == "reported" and (_when(x) or "") > end for x in outs):
         return True
-    return any(x.get("source") == "cbinsights_unicorns" and x["status"] == "operating"
+    # on a unicorn list, or trading under its own SEC number, well after the deal
+    return any(x.get("source") in ("cbinsights_unicorns", "sec_tickers") and x["status"] == "operating"
                and (x.get("as_of") or "") > lim for x in outs)
+
+
+_PRICE = re.compile(r"\bfor ([\d,]+(?:\.\d+)?) USD\b")
+_VALUED = re.compile(r"valued \$([\d.]+)([BM])")
+
+
+def before_start(o: dict, life: str | None) -> bool:
+    """An IPO or sale dated more than a year before the company's first seed,
+    angel or accelerator round: no company raises one after its exit, so the
+    exit is a namesake's that a shared name brought in (a 1983 IPO on a 2023 Y
+    Combinator company)."""
+    early = getattr(life, "early", None)
+    d = o.get("date") or ""
+    return bool(o["status"] in ("ipo", "acquired") and early and d[:4].isdigit()
+                and int(early[:4]) > int(d[:4]) + 1)
+
+
+def unconfirmed_stake(o: dict, outs: list[dict]) -> bool:
+    """A fliar acquisition of a unicorn that no other source records and whose
+    price, if fliar gives one, is under half the company's listed valuation.
+    fliar files minority stakes and namesakes' deals as acquisitions: an audit of
+    27 unicorns it called acquired found 17 wrong (Revolut: NVIDIA's stake;
+    Rapido: $236M of a $1B+ company)."""
+    if o.get("source") != "fliar" or o["status"] != "acquired":
+        return False
+    values = [float(m.group(1)) * (1e9 if m.group(2) == "B" else 1e6)
+              for x in outs if x.get("source") == "cbinsights_unicorns"
+              if (m := _VALUED.search(x.get("detail") or ""))]
+    if not values and not any(x.get("source") == "cbinsights_unicorns" for x in outs):
+        return False
+    if any(x["status"] == "acquired" and x.get("source") != "fliar" for x in outs):
+        return False
+    price = _PRICE.search(o.get("detail") or "")
+    return not (price and values and float(price.group(1).replace(",", "")) >= max(values) / 2)
 
 
 def resolve_status(outs: list[dict], alive_after: str | None = None,
                    listings: frozenset[str] | set[str] | None = None) -> dict | None:
     """Pick one status for a company from all its outcome records.
     - A closure or acquisition that later records refute is set aside (see
-      `superseded`; `alive_after` comes from sign_of_life).
+      `superseded`; `alive_after` comes from sign_of_life), as is a unicorn's
+      acquisition only fliar records (`unconfirmed_stake`), and an exit dated
+      before the company's first seed round (`before_start`).
     - Reported terminal events (ipo, acquired, closed) win. Dated events go by
       date, earliest first; a dated event outranks an undated one; among undated
       ones an exit outranks a closure notice (a site that says "we have shut
@@ -810,7 +909,8 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
     - Otherwise a presumed death (our website check, the DNS check) stands unless
       a live site on any of its domains, or later evidence that isn't a firm's own
       listing, says otherwise. A redirect is no verdict either way."""
-    outs = [o for o in outs if not (o["status"] in ("closed", "acquired") and superseded(o, outs, alive_after))]
+    outs = [o for o in outs if not (o["status"] in ("closed", "acquired") and superseded(o, outs, alive_after))
+            and not unconfirmed_stake(o, outs) and not before_start(o, alive_after)]
     if not outs:
         return None
     terminal = [o for o in outs if o["status"] in TERMINAL and o["basis"] == "reported"]
@@ -821,6 +921,9 @@ def resolve_status(outs: list[dict], alive_after: str | None = None,
         return min(terminal, key=lambda o: (TERMINAL.index(o["status"]), o.get("as_of") or ""))
     listings = _listings() if listings is None else listings
     operating = [o for o in outs if o["status"] == "operating"]
+    traded = [o for o in operating if o.get("source") == "sec_tickers"]
+    if traded:
+        return max(traded, key=lambda o: o["as_of"])  # trading today, whatever its old domain says
     site_live = any(o.get("source") == "websites" and not _redirect(o) for o in operating)
     inferred = [o for o in outs if o["basis"] == "inferred" and o["status"] != "operating"]
     if inferred and not site_live:
@@ -961,6 +1064,7 @@ def link_companies(companies: dict[str, dict], stats: Counter | None = None) -> 
               if len({cuf.find(n) for _, n in m if cuf.find(n) in has_domain}) <= 1}
     stats["company_links_name"] = _link_unambiguous(cuf, groups)
     stats["company_links_name_only"] = _link_name_only(cuf, companies)
+    stats["company_links_moved"] = _link_moved(cuf, companies)
 
     return cuf
 

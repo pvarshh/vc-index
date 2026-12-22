@@ -84,6 +84,7 @@ PLAN: dict[str, tuple[int, bool] | None] = {
     "sec_adv": (30, False),     # new monthly roster files and ADV zips
     "sec_form_d": (1, False),   # new quarterly data sets, and every filing since from the daily indexes
     "wikidata": (30, True),
+    "sec_tickers": (1, True),   # SEC's daily list of listed companies
     "techeu": (30, True),
     "yc": (7, True),
 }
@@ -392,6 +393,9 @@ def _refresh() -> int:
         plan = PLAN.get(k, FIRM_PLAN)
         if run.due(k, plan and plan[0]):
             run.step(f"update {k}", update_source, run, k, m, bool(plan and plan[1]))
+        elif getattr(m, "incomplete", None) and m.incomplete():
+            # the last pull stopped partway: resume it now, not at its next turn
+            run.step(f"finish {k}", update_source, run, k, m, False)
     if run.due("portfolios", PORTFOLIO_DAYS):
         os.environ["VCGRAPH_WAYBACK"] = "0"  # archive lookups belong to the archive worker
         try:

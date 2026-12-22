@@ -52,6 +52,7 @@ run one of these sources and want something corrected or removed, open an issue.
 | [Plug and Play Tech Center featured startups](https://www.plugandplaytechcenter.com/venture-capital/startup-portfolio) | `plugandplay` | No explicit license; public pages. Plug and Play Legal Notice (https://www.plugandplaytechcenter.com/compliance/legal-notice) allows personal, private copies only; commercial use prohibited |
 | [SBIR/STTR awards (sbir.gov award data, no abstracts)](https://www.sbir.gov/data-resources) | `sbir` | U.S. government work (SBA / sbir.gov), public domain |
 | [SEC Form ADV (registered and exempt reporting advisers, Schedule D private funds)](https://www.sec.gov/data-research/sec-markets-data/information-about-registered-investment-advisers-exempt-reporting-advisers) | `sec_adv` | Public domain (U.S. government work, SEC / IARD) |
+| [SEC company tickers and exchanges](https://www.sec.gov/files/company_tickers_exchange.json) | `sec_tickers` | Public domain (U.S. government work, SEC) |
 | [SEC Form D data sets (exempt offering notices, 2008-present)](https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets) | `sec_form_d` | Public domain (U.S. government work, SEC EDGAR) |
 | [Tech.eu Funding Explorer (European rounds and exits)](https://funding.tech.eu) | `techeu` | CC BY 4.0 — cite "Tech.eu Funding Explorer" with the source URL |
 | [Wikidata](https://www.wikidata.org/) | `wikidata` | CC0 1.0 |
