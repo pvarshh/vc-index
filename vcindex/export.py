@@ -4,6 +4,7 @@ came from)."""
 
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import os
@@ -425,7 +426,8 @@ def build(db_path: Path = DB_PATH, out: Path = OUT) -> dict:
     through = db.execute(f"SELECT MAX(date) FROM investment WHERE {dated}", (today,)).fetchone()[0]
     windows = {}
     for days in (30, 90, 365):
-        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
+        # calendar days: a span of seconds shifts a day across a clock change late in the evening
+        since = (datetime.date.fromisoformat(today) - datetime.timedelta(days=days)).isoformat()
         windows[str(days)] = db.execute(f"SELECT COUNT(*) FROM investment WHERE {dated} AND date > ?",
                                         (today, since)).fetchone()[0]
     # one row per company and day with all its investors; no investor in more than two rows
